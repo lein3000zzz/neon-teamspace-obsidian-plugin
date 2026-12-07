@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -51,6 +51,20 @@ describe("scripts/install-check.ts", () => {
       JSON.parse(readFileSync(join(vault, ".obsidian", "community-plugins.json"), "utf8")),
     ).toEqual(["neon-teamspace"]);
     expect(check(installed, source)).toEqual([]);
+  });
+
+  it("turns the plugin on beside the vault's other plugins, once", () => {
+    const source = build(PLUGIN);
+    const vault = folder("neon-vault-");
+    const list = join(vault, ".obsidian", "community-plugins.json");
+    mkdirSync(join(vault, ".obsidian"), { recursive: true });
+    writeFileSync(list, '["dataview"]\n');
+    install(source, vault);
+    install(source, vault);
+    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual(["dataview", "neon-teamspace"]);
+    writeFileSync(list, "not json");
+    install(source, vault);
+    expect(JSON.parse(readFileSync(list, "utf8"))).toEqual(["neon-teamspace"]);
   });
 
   it("finds a main.js that needs Node as it loads, or exports no plugin", () => {

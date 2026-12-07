@@ -26,7 +26,21 @@ import { compileFunction } from "node:vm";
 /** The files a release of the plugin is made of; styles.css is optional. */
 export const RELEASE_FILES = ["main.js", "manifest.json", "styles.css"] as const;
 
-/** Copies the release files from `source` into the vault's plugin folder, and turns it on. */
+/** The plugins a vault turns on, from its community-plugins.json; none when it has none. */
+function enabledPlugins(path: string): string[] {
+  if (!existsSync(path)) return [];
+  try {
+    const list = JSON.parse(readFileSync(path, "utf8")) as unknown;
+    return Array.isArray(list) && list.every((id) => typeof id === "string") ? list : [];
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Copies the release files from `source` into the vault's plugin folder, and turns it on
+ * beside the plugins the vault already turns on.
+ */
 export function install(source: string, vault: string): string {
   const manifest = JSON.parse(readFileSync(join(source, "manifest.json"), "utf8")) as {
     id: string;
@@ -37,7 +51,10 @@ export function install(source: string, vault: string): string {
   for (const file of RELEASE_FILES) {
     if (existsSync(join(source, file))) copyFileSync(join(source, file), join(folder, file));
   }
-  writeFileSync(join(config, "community-plugins.json"), `${JSON.stringify([manifest.id])}\n`);
+  const list = join(config, "community-plugins.json");
+  const enabled = enabledPlugins(list);
+  if (!enabled.includes(manifest.id)) enabled.push(manifest.id);
+  writeFileSync(list, `${JSON.stringify(enabled)}\n`);
   return folder;
 }
 
