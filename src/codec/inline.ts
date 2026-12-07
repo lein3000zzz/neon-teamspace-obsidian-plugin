@@ -273,9 +273,14 @@ const NOTE_TAGS = new Set(
   ).split(" "),
 );
 
+/** A tag without attributes: opening, closing or self-closing. */
+const BARE_TAG = /^<\/?[A-Za-z][A-Za-z0-9-]*\s*\/?>$/;
+
 /**
  * The end of an escaped HTML tag that opens at `index`, `\<kbd>`, and the tag as text: one
- * Obsidian shows and Neon does not read, which a pull makes HTML again.
+ * Obsidian shows and Neon does not read, which a pull makes HTML again. A tag with attributes,
+ * which could restyle or cover the note, only where the note held it as HTML before: Neon's
+ * text from anyone else stays text.
  */
 function findEscapedTag(
   list: readonly Piece[],
@@ -292,7 +297,10 @@ function findEscapedTag(
     if (piece.ch === ">" && !piece.escaped) {
       const tag = htmlTag(text);
       const shown = tag !== null && NOTE_TAGS.has(tag.name) && !neonTags(options).has(tag.name);
-      return shown && tag.raw === text ? { end: at + 1, text } : null;
+      if (!shown || tag.raw !== text) return null;
+      return BARE_TAG.test(text) || options.noteTags?.has(text) === true
+        ? { end: at + 1, text }
+        : null;
     }
   }
   return null;

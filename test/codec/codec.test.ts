@@ -283,6 +283,22 @@ describe("Obsidian syntax Neon holds as text", () => {
     both("<u>under</u>\n", "<u>under</u>\n");
   });
 
+  it("keeps a tag with attributes from Neon as text, unless the note held it as HTML", () => {
+    const neon = '\\<span style="position:fixed">x\\</span> and \\<div class="a">\n';
+    expect(toNote(neon)).toBe('\\<span style="position:fixed">x</span> and \\<div class="a">\n');
+    expect(toNote(neon, d2)).toBe(
+      '\\<span style="position:fixed">x</span> and \\<div class="a">\n',
+    );
+    const note = '<span style="position:fixed">x</span> and <div class="a">\n';
+    for (const options of [d1, d2]) {
+      expect(toNeon(note, options)).toBe(neon);
+      expect(pull({ ...options, markdown: neon, previous: note }).note).toBe(note);
+    }
+    expect(
+      pull({ ...d1, markdown: neon, previous: '`<span style="position:fixed">`\n' }).note,
+    ).toBe(toNote(neon));
+  });
+
   it("leaves the escapes of line starts where they matter, and drops them where not", () => {
     both("\\-x\\\n\\+1\\\n\\=5\\\n1\\.5 million\n", "-x\n+1\n=5\n1.5 million\n");
     both("a \\+1 \\=5\n", "a \\+1 \\=5\n");

@@ -10,7 +10,7 @@ import { hideCommentMarks, showCommentMarks } from "./comments";
 import { escapeLineStart, escapeText } from "./escape";
 import { pullInline, pullLinks, pushInline, pushLinks, type InlineContext } from "./inline";
 import { classify, continues, joinLines, splitLines, type Line } from "./lines";
-import { decode } from "./pieces";
+import { decode, pieces } from "./pieces";
 import type { CodecOptions } from "./types";
 
 /** Whether content ends in a hard line break: an odd number of backslashes. */
@@ -60,6 +60,19 @@ function extension(
     topLevel: false,
   };
   return `:::toggle ${hashes}${inline(title.slice(hashes.length), context, options)}`;
+}
+
+/** The HTML tags a note's body holds outside code, as written. */
+export function htmlTags(body: string): Set<string> {
+  const tags = new Set<string>();
+  const { lines } = splitLines(body);
+  for (const line of classify(lines, true)) {
+    if (line.kind === "code" || line.kind === "fence") continue;
+    for (const piece of pieces(line.content)) {
+      if (piece.kind === "opaque" && piece.tag !== undefined) tags.add(piece.raw);
+    }
+  }
+  return tags;
 }
 
 /** Neon's markdown, without block-id lines, as a note's body. */

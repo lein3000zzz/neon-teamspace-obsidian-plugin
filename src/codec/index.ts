@@ -11,7 +11,7 @@
  */
 
 import { stripBlockIds, type BlockId } from "./block-ids";
-import { pullBody, pushBody } from "./body";
+import { htmlTags, pullBody, pushBody } from "./body";
 import { embedTitles } from "./links";
 import { extractComments, insertComments, type LocalComment } from "./comments";
 import { EMPTY_FRONTMATTER, frontmatterBlock, splitFrontmatter, type Yaml } from "./frontmatter";
@@ -108,11 +108,17 @@ function rowBlock(
 /** A page's markdown as a note. */
 export function pull(input: PullInput): PulledNote {
   const { body, ids } = stripBlockIds(lf(input.markdown));
-  let note = pullBody(body, input);
+  const previous =
+    input.previous === undefined || input.previous === null
+      ? null
+      : splitFrontmatter(lf(input.previous));
+  let note = pullBody(
+    body,
+    previous === null ? input : { ...input, noteTags: htmlTags(previous.body) },
+  );
   let block: string | null = null;
   let yaml: string | null = null;
-  if (input.previous !== undefined && input.previous !== null) {
-    const previous = splitFrontmatter(lf(input.previous));
+  if (previous !== null) {
     note = insertComments(note, extractComments(previous.body).comments);
     block = previous.block;
     yaml = previous.yaml;

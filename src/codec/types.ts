@@ -73,4 +73,9 @@ export interface CodecOptions {
    * id, as written there, so an embed the note did not change goes back the same.
    */
   embedTitles?: ReadonlyMap<string, string>;
+  /**
+   * For a pull: the HTML tags the note held as HTML before, as written. Neon holds them as
+   * text; one with attributes is HTML again in the pulled note only if it is one of these.
+   */
+  noteTags?: ReadonlySet<string>;
 }
