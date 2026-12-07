@@ -114,9 +114,12 @@ export class OAuthClient implements Credentials {
     this.base = baseUrl(server);
   }
 
-  /** The REST API, the resource the tokens are asked for. */
-  get resource(): string {
-    return `${this.base}/api/v1`;
+  /**
+   * The REST API, the resource the tokens are asked for, named after the issuer: the server's
+   * public URL, which may differ from the address typed in.
+   */
+  private resourceOf(metadata: ServerMetadata): string {
+    return `${baseUrl(metadata.issuer)}/api/v1`;
   }
 
   private state(): OAuthState {
@@ -226,7 +229,7 @@ export class OAuthClient implements Credentials {
       code_challenge_method: "S256",
       scope: SCOPES,
       state,
-      resource: this.resource,
+      resource: this.resourceOf(metadata),
     };
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
     return {
@@ -238,7 +241,7 @@ export class OAuthClient implements Credentials {
         clientId,
         issuer: metadata.issuer,
         tokenEndpoint: metadata.token_endpoint,
-        resource: this.resource,
+        resource: this.resourceOf(metadata),
         startedAt: this.now(),
       },
     };
@@ -342,7 +345,7 @@ export class OAuthClient implements Credentials {
           grant_type: "refresh_token",
           refresh_token: state.tokens.refreshToken,
           client_id: state.clientId,
-          resource: this.resource,
+          resource: this.resourceOf(metadata),
         }),
       });
     } catch {

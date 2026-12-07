@@ -184,6 +184,20 @@ describe("OAuthClient", () => {
     });
   });
 
+  it("names the resource after the issuer, the server's public URL", async () => {
+    const server = authServer({
+      "/.well-known/oauth-authorization-server": () => ({
+        status: 200,
+        json: { ...METADATA, issuer: "https://public.example.com/" },
+      }),
+    });
+    const { url, pending } = await new OAuthClient(BASE, server.http, memoryStore()).authorize(
+      PROTOCOL_REDIRECT,
+    );
+    expect(new URL(url).searchParams.get("resource")).toBe("https://public.example.com/api/v1");
+    expect(pending.resource).toBe("https://public.example.com/api/v1");
+  });
+
   it("registers anew for a new connection, and keeps a connected client", async () => {
     const fresh = authServer();
     await new OAuthClient(
