@@ -159,7 +159,10 @@ export function pushBody(body: string, options: CodecOptions): string {
     if (mathPrefix !== undefined) {
       // Math is text to Neon: every character escaped, each line its own, kept by a hard break.
       const content = lines[index]!.slice(mathPrefix.length).trimEnd();
-      const escaped = escapeLineStart(escapeText(content));
+      const escaped = escapeLineStart(
+        escapeText(content, { dialect: options.dialect }),
+        options.dialect,
+      );
       out[index] = mathPrefix + escaped + (math.has(index + 1) ? "\\" : "");
       return;
     }

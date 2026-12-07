@@ -68,4 +68,9 @@ export interface CodecOptions {
   /** The note's path in the vault, which links are resolved from. */
   path: string;
   lineBreaks: LineBreaks;
+  /**
+   * For a push: the titles embedded pages have in the page's markdown as last pulled, by page
+   * id, as written there, so an embed the note did not change goes back the same.
+   */
+  embedTitles?: ReadonlyMap<string, string>;
 }

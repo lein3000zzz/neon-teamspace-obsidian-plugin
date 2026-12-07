@@ -12,6 +12,7 @@
 
 import { stripBlockIds, type BlockId } from "./block-ids";
 import { pullBody, pushBody } from "./body";
+import { embedTitles } from "./links";
 import { extractComments, insertComments, type LocalComment } from "./comments";
 import { EMPTY_FRONTMATTER, frontmatterBlock, splitFrontmatter, type Yaml } from "./frontmatter";
 import { rowChanges, rowFrontmatter, type Row, type RowChanges } from "./properties";
@@ -129,6 +130,8 @@ export function pull(input: PullInput): PulledNote {
 export interface PushInput extends CodecOptions {
   /** The note as the vault holds it. */
   note: string;
+  /** The page's markdown as last pulled, which what the note leaves unchanged is written as. */
+  base?: string | null;
 }
 
 export interface PushedNote {
@@ -144,7 +147,11 @@ export interface PushedNote {
 export function push(input: PushInput): PushedNote {
   const split = splitFrontmatter(lf(input.note));
   const { text, comments } = extractComments(split.body);
-  return { markdown: pushBody(text, input), comments, frontmatter: split.yaml };
+  const options =
+    input.base === undefined || input.base === null
+      ? input
+      : { ...input, embedTitles: embedTitles(input.base) };
+  return { markdown: pushBody(text, options), comments, frontmatter: split.yaml };
 }
 
 /** What a row note's front matter changes in its properties. */

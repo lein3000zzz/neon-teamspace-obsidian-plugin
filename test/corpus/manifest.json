@@ -1,6 +1,9 @@
 {
-  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md), what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer.",
-  "dialect": 1,
+  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md). For each dialect, d1 and d2, it holds what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer.",
+  "dialects": [
+    1,
+    2
+  ],
   "notePath": "Neon/Acme/General/Note.md",
   "cases": [
     {

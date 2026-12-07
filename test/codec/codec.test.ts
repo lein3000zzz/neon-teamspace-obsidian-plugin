@@ -94,7 +94,28 @@ describe("embeds", () => {
 
   it("send an embedded page with its id in dialect 2, and read it back", () => {
     both(`![[Roadmap]]{page:${ROADMAP}}\n`, "![[Roadmap]]\n", d2);
-    both(`![[Roadmap|the plan]]{page:${ROADMAP}}\n`, "![[Roadmap|the plan]]\n", d2);
+    both("![[Q1 plan]]{page:0193a5b2-0000-7000-8000-0000000000b2}\n", "![[Q1 plan]]\n", d2);
+  });
+
+  it("escape the title of an embedded page as dialect 2 does", () => {
+    const index = {
+      ...fixtureLinks,
+      resolvePage: () => ({ id: ROADMAP, title: "A [b] | c \\ d" }),
+    };
+    expect(toNeon("![[Roadmap]]\n", { ...d2, index })).toBe(
+      `![[A \\[b\\] \\| c \\\\ d]]{page:${ROADMAP}}\n`,
+    );
+  });
+
+  it("send an embed the note left unchanged with the title Neon wrote", () => {
+    const base = `<!-- block a -->\n![[Old \\| title]]{page:${ROADMAP}}\n`;
+    expect(push({ ...d2, note: "![[Roadmap]]\n", base }).markdown).toBe(
+      `![[Old \\| title]]{page:${ROADMAP}}\n`,
+    );
+  });
+
+  it("leave an embed with an alias as it is, which dialect 2 has no form for", () => {
+    both("![[Roadmap|the plan]]\n", "![[Roadmap|the plan]]\n", d2);
   });
 
   it("leave an embed of a page the vault does not hold as Neon wrote it", () => {

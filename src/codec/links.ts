@@ -108,10 +108,18 @@ export function isLocalPath(destination: string): boolean {
 }
 
 /**
- * An embedded page as Neon's markdown of dialect 2 writes it: the embed Obsidian reads, then
- * the page's id, so the link survives a rename.
+ * An embedded page as Neon's markdown of dialect 2 writes it: the embed Obsidian reads, its
+ * title's `\`, `[`, `]` and `|` escaped, then the page's id, so the link survives a rename.
  */
-export function formatNeonEmbed(title: string, alias: string | null, id: string): string {
-  const shown = alias === null ? title : `${title}|${alias}`;
-  return `![[${shown}]]{page:${id}}`;
+export function formatNeonEmbed(title: string, id: string): string {
+  return `![[${title.replace(/[\\[\]|]/g, (c) => `\\${c}`)}]]{page:${id}}`;
+}
+
+const NEON_EMBED = /!\[\[((?:\\.|[^\]\\\n])*)\]\]\{page:([0-9A-Za-z-]+)\}/g;
+
+/** The titles of the pages a page's markdown embeds, by page id, as written there. */
+export function embedTitles(markdown: string): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const match of markdown.matchAll(NEON_EMBED)) titles.set(match[2]!, match[1]!);
+  return titles;
 }

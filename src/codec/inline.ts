@@ -247,6 +247,12 @@ function hasWordBefore(list: readonly Piece[], index: number): boolean {
 
 /** The HTML tags Neon reads as styles and line breaks; any other stays text in Neon. */
 const NEON_TAGS = new Set(["u", "strong", "em", "del", "br"]);
+/** Dialect 2 reads these too, as bold, italic, strikethrough and a highlight. */
+const NEON_TAGS_2 = new Set([...NEON_TAGS, "b", "i", "s", "mark"]);
+
+function neonTags(options: CodecOptions): ReadonlySet<string> {
+  return options.dialect === 1 ? NEON_TAGS : NEON_TAGS_2;
+}
 
 /**
  * HTML elements a note may use for what markdown has no syntax for, which Obsidian shows. Neon
@@ -261,10 +267,14 @@ const NOTE_TAGS = new Set(
   ).split(" "),
 );
 
-/** The end of an escaped HTML tag that opens at `index`, `\<kbd>`, and the tag as text. */
+/**
+ * The end of an escaped HTML tag that opens at `index`, `\<kbd>`, and the tag as text: one
+ * Obsidian shows and Neon does not read, which a pull makes HTML again.
+ */
 function findEscapedTag(
   list: readonly Piece[],
   index: number,
+  options: CodecOptions,
 ): { end: number; text: string } | null {
   const first = charAt(list, index);
   if (first === null || first.ch !== "<" || !first.escaped) return null;
@@ -275,7 +285,8 @@ function findEscapedTag(
     text += piece.ch;
     if (piece.ch === ">" && !piece.escaped) {
       const tag = htmlTag(text);
-      return tag && tag.raw === text && NOTE_TAGS.has(tag.name) ? { end: at + 1, text } : null;
+      const shown = tag !== null && NOTE_TAGS.has(tag.name) && !neonTags(options).has(tag.name);
+      return shown && tag.raw === text ? { end: at + 1, text } : null;
     }
   }
   return null;
@@ -332,7 +343,6 @@ export function pullInline(content: string, context: InlineContext, options: Cod
     for (let index = 0; index < list.length; index += 1) {
       const embed = findNeonEmbed(list, index);
       if (!embed || !rewrite.free(index, embed.end)) continue;
-      const parts = parseWikilink(embed.inner);
       const path = options.index.pageLink(embed.id, options.path);
       if (path === null || !fitsWikilink(path)) {
         rewrite.keep(index, embed.end);
@@ -340,19 +350,22 @@ export function pullInline(content: string, context: InlineContext, options: Cod
         rewrite.replace(
           index,
           embed.end,
-          formatWikilink(path, parts.alias, { embed: true, table: context.table }),
+          formatWikilink(path, null, { embed: true, table: context.table }),
         );
       }
       index = embed.end - 1;
     }
   }
-  for (let index = 0; index < list.length; index += 1) {
+  // Dialect 1 holds Obsidian's syntax as text, escaped; dialect 2 writes it as Obsidian does,
+  // but for a wikilink in a table cell, whose `|` it escapes as text.
+  const legacy = options.dialect === 1;
+  for (let index = 0; legacy && index < list.length; index += 1) {
     const end = findMath(list, index, "pull", context.table);
     if (end === null || !rewrite.free(index, end)) continue;
     rewrite.replace(index, end, cellText(textOf(list, index, end), context));
     index = end - 1;
   }
-  for (let index = 0; index < list.length; index += 1) {
+  for (let index = 0; (legacy || context.table) && index < list.length; index += 1) {
     const link = findWikilink(list, index, "pull", context.table);
     if (!link) continue;
     const embed = is(list, index - 1, "!", "pull") && rewrite.free(index - 1, index);
@@ -362,7 +375,7 @@ export function pullInline(content: string, context: InlineContext, options: Cod
     rewrite.replace(start, link.end, `${embed ? "!" : ""}[[${inner}]]`);
     index = link.end - 1;
   }
-  for (let index = 0; index < list.length; index += 1) {
+  for (let index = 0; legacy && index < list.length; index += 1) {
     const note = findFootnote(list, index, "pull", context.table);
     if (!note || !rewrite.free(index, note.end)) continue;
     rewrite.replace(
@@ -374,7 +387,7 @@ export function pullInline(content: string, context: InlineContext, options: Cod
   }
   for (let index = 0; index < list.length; index += 1) {
     // HTML Obsidian shows and Neon keeps as text, such as `<kbd>`.
-    const tag = findEscapedTag(list, index);
+    const tag = findEscapedTag(list, index, options);
     if (!tag || !rewrite.free(index, tag.end)) continue;
     rewrite.replace(index, tag.end, tag.text);
     index = tag.end - 1;
@@ -386,7 +399,9 @@ export function pullInline(content: string, context: InlineContext, options: Cod
     }
   }
   list.forEach((piece, index) => {
-    if (piece.kind !== "char" || !piece.escaped || !rewrite.free(index, index + 1)) return;
+    if (!legacy || piece.kind !== "char" || !piece.escaped || !rewrite.free(index, index + 1)) {
+      return;
+    }
     const next = charAt(list, index + 1);
     if (
       piece.ch === "#" &&
@@ -500,24 +515,28 @@ function pushWikilink(
   lone: boolean,
   context: InlineContext,
   options: CodecOptions,
-): string {
+): string | null {
   const parts = parseWikilink(inner);
+  const dialect = options.dialect;
   if (parts.subpath === "" && parts.target !== "") {
-    if (embed) {
-      const page =
-        options.dialect >= 2 ? options.index.resolvePage(parts.target, options.path) : null;
-      if (page) return formatNeonEmbed(page.title, parts.alias, page.id);
-      const file =
-        parts.alias === null && lone ? options.index.resolveFile(parts.target, options.path) : null;
-      if (file) return `![${escapeText(basename(parts.target))}](${file.url})`;
-    } else {
+    if (embed && parts.alias === null) {
+      const page = dialect >= 2 ? options.index.resolvePage(parts.target, options.path) : null;
+      const written = page === null ? undefined : options.embedTitles?.get(page.id);
+      if (page && written !== undefined) return `![[${written}]]{page:${page.id}}`;
+      if (page) return formatNeonEmbed(page.title, page.id);
+      const file = lone ? options.index.resolveFile(parts.target, options.path) : null;
+      if (file) return `![${escapeText(basename(parts.target), { dialect })}](${file.url})`;
+    } else if (!embed) {
       const label = parts.alias ?? basename(parts.target);
       const page = options.index.resolvePage(parts.target, options.path);
-      if (page) return `@[${escapeText(label)}](page:${page.id})`;
+      if (page) return `@[${escapeText(label, { dialect })}](page:${page.id})`;
       const file = options.index.resolveFile(parts.target, options.path);
-      if (file) return `[${escapeText(label, { cell: context.table })}](${file.url})`;
+      if (file) return `[${escapeText(label, { cell: context.table, dialect })}](${file.url})`;
     }
   }
+  // Dialect 2 reads a wikilink as it stands, but in a table cell, where its `|` would end the
+  // cell; dialect 1 holds it as text.
+  if (dialect >= 2 && !context.table) return null;
   return escapeText(`${embed ? "!" : ""}[[${inner}]]`, {
     cell: context.table,
     heading: context.heading,
@@ -528,19 +547,23 @@ function pushWikilink(
 export function pushInline(content: string, context: InlineContext, options: CodecOptions): string {
   const list = pieces(content);
   const rewrite = new Rewrite(list);
+  const legacy = options.dialect === 1;
   const escape = (text: string): string =>
-    escapeText(text, { cell: context.table, heading: context.heading });
+    escapeText(text, { cell: context.table, heading: context.heading, dialect: options.dialect });
   const cell = (raw: string): string => (context.table ? raw.replace(/\\\|/g, "|") : raw);
   list.forEach((piece, index) => {
     if (piece.kind === "link") rewrite.replace(index, index + 1, pushLink(piece, options));
-    if (piece.kind === "opaque" && piece.tag !== undefined && !NEON_TAGS.has(piece.tag)) {
+    if (piece.kind === "opaque" && piece.tag !== undefined && !neonTags(options).has(piece.tag)) {
       rewrite.replace(index, index + 1, escape(piece.raw));
     }
   });
+  // Dialect 1 holds math and footnotes as text, escaped; dialect 2 reads them as they stand,
+  // so they are only kept from the other transforms.
   for (let index = 0; index < list.length; index += 1) {
     const end = findMath(list, index, "push", context.table);
     if (end === null || !rewrite.free(index, end)) continue;
-    rewrite.replace(index, end, escape(cell(rawOf(list, index, end))));
+    if (legacy) rewrite.replace(index, end, escape(cell(rawOf(list, index, end))));
+    else rewrite.keep(index, end);
     index = end - 1;
   }
   for (let index = 0; index < list.length; index += 1) {
@@ -551,13 +574,16 @@ export function pushInline(content: string, context: InlineContext, options: Cod
     if (!rewrite.free(start, link.end)) continue;
     const inner = cell(rawOf(list, link.innerStart, link.innerEnd));
     const lone = context.topLevel && alone(list, start, link.end);
-    rewrite.replace(start, link.end, pushWikilink(inner, embed, lone, context, options));
+    const pushed = pushWikilink(inner, embed, lone, context, options);
+    if (pushed === null) rewrite.keep(start, link.end);
+    else rewrite.replace(start, link.end, pushed);
     index = link.end - 1;
   }
   for (let index = 0; index < list.length; index += 1) {
     const note = findFootnote(list, index, "push", context.table);
     if (!note || !rewrite.free(index, note.end)) continue;
-    rewrite.replace(index, note.end, escape(cell(rawOf(list, index, note.end))));
+    if (legacy) rewrite.replace(index, note.end, escape(cell(rawOf(list, index, note.end))));
+    else rewrite.keep(index, note.end);
     index = note.end - 1;
   }
   if (options.dialect === 1 && context.quote && context.lineStart) {
@@ -567,12 +593,16 @@ export function pushInline(content: string, context: InlineContext, options: Cod
     }
   }
   if (context.heading) {
+    // A `#` after a space could close the heading: dialect 1 escapes every one, dialect 2 those
+    // with nothing but `#` and white space after them.
     list.forEach((piece, index) => {
+      const closes = legacy || /^#+\s*$/.test(textOf(list, index, list.length));
       if (
         piece.kind === "char" &&
         !piece.escaped &&
         piece.ch === "#" &&
         hasWordBefore(list, index) &&
+        closes &&
         rewrite.free(index, index + 1)
       ) {
         rewrite.replace(index, index + 1, "\\#");
@@ -593,7 +623,6 @@ export function pushInline(content: string, context: InlineContext, options: Cod
 function pushLineStart(list: readonly Piece[], rewrite: Rewrite, options: CodecOptions): void {
   const first = charAt(list, 0);
   if (first === null || first.escaped || !rewrite.free(0, 1)) return;
-  if (first.ch === "=" && options.dialect >= 2 && charAt(list, 1)?.ch === "=") return;
   let digits = 0;
   while (
     charAt(list, digits) !== null &&
@@ -602,9 +631,8 @@ function pushLineStart(list: readonly Piece[], rewrite: Rewrite, options: CodecO
   ) {
     digits += 1;
   }
-  const head = textOf(list, 0, Math.min(list.length, digits + 1));
-  const escaped = escapeLineStart(head);
-  if (escaped === head) return;
+  const text = textOf(list, 0, list.length);
+  if (escapeLineStart(text, options.dialect) === text) return;
   if (digits > 0) {
     if (rewrite.free(digits, digits + 1))
       rewrite.replace(digits, digits + 1, `\\${charAt(list, digits)!.ch}`);
