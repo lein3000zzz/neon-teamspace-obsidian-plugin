@@ -221,6 +221,38 @@ describe("front matter", () => {
     expect(note).toBe(`${written}Body.\n`);
   });
 
+  it("of a row note is kept as written, and reported, when it does not read as keys", () => {
+    for (const written of [
+      "---\nStatus: Doing\nmy-notes: [unclosed\nreviewed: true\n---\n",
+      "---\n# a list, not keys\n- a\n- b\n---\n",
+    ]) {
+      const pulled = pull({
+        dialect: 1,
+        index: fixtureLinks,
+        path: NOTE_PATH,
+        lineBreaks: "hard",
+        markdown: "<!-- block a -->\nNew body.\n",
+        previous: `${written}Body.\n`,
+        row,
+        yaml,
+      });
+      expect(pulled.note).toBe(`${written}New body.\n`);
+      expect(pulled.frontmatterProblem).toBe(true);
+    }
+    const comments = pull({
+      dialect: 1,
+      index: fixtureLinks,
+      path: NOTE_PATH,
+      lineBreaks: "hard",
+      markdown: "<!-- block a -->\nBody.\n",
+      previous: "---\n# only a comment\n---\nBody.\n",
+      row,
+      yaml,
+    });
+    expect(comments.frontmatterProblem).toBe(false);
+    expect(parse(splitFrontmatter(comments.note).yaml!)).toEqual(rowFrontmatter(row));
+  });
+
   it("of a row note goes to its properties on a push", () => {
     expect(pushRow("Status: Done\nmine: 1", row, yaml).values).toEqual({ p1: "o3" });
     expect(pushRow(null, row, yaml).values).toEqual({});

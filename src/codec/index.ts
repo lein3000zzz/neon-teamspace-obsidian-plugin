@@ -64,6 +64,11 @@ export interface PullInput extends CodecOptions {
 export interface PulledNote {
   /** The note to write. */
   note: string;
+  /**
+   * For a row: the note's front matter did not read as YAML keys, so it was kept as it was,
+   * without the row's properties. The sync reports the row rather than overwrite it.
+   */
+  frontmatterProblem: boolean;
   /** Neon's markdown without its block-id lines: `withBlockIds(body, ids)` gives it back. */
   body: string;
   /** Where each block-id line stood in `body`. */
@@ -78,30 +83,32 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-/** A row note's front matter: its properties, then the keys the note had of its own. */
+/**
+ * A row note's front matter: its properties, then the keys the note had of its own; or null
+ * when the note's front matter does not read as keys, which it keeps rather than lose them.
+ */
 function rowBlock(
   row: Row,
   previous: string | null,
   previousYaml: string | null,
   yaml: Yaml,
-): string {
+): string | null {
   const merged = rowFrontmatter(row);
   const names = new Set(Object.keys(merged));
-  let parsed: Record<string, unknown> | null = null;
-  if (previousYaml !== null) {
+  let parsed: unknown = {};
+  if (previousYaml !== null && previousYaml.trim() !== "") {
     try {
-      const value = previousYaml.trim() === "" ? {} : yaml.parse(previousYaml);
-      parsed = isRecord(value) ? value : null;
+      // Nothing but comments reads as null: no keys.
+      parsed = yaml.parse(previousYaml) ?? {};
     } catch {
-      parsed = null;
+      return null;
     }
   }
-  if (parsed) {
-    for (const [key, value] of Object.entries(parsed)) {
-      if (!names.has(key)) merged[key] = value;
-    }
-    if (previous !== null && JSON.stringify(parsed) === JSON.stringify(merged)) return previous;
+  if (!isRecord(parsed)) return null;
+  for (const [key, value] of Object.entries(parsed)) {
+    if (!names.has(key)) merged[key] = value;
   }
+  if (previous !== null && JSON.stringify(parsed) === JSON.stringify(merged)) return previous;
   return frontmatterBlock(yaml.stringify(merged));
 }
 
@@ -123,14 +130,17 @@ export function pull(input: PullInput): PulledNote {
     block = previous.block;
     yaml = previous.yaml;
   }
+  let frontmatterProblem = false;
   if (input.row) {
     if (!input.yaml) throw new Error("a row's note needs YAML to write its properties");
-    block = rowBlock(input.row, block, yaml, input.yaml);
+    const rowFront = rowBlock(input.row, block, yaml, input.yaml);
+    if (rowFront === null) frontmatterProblem = true;
+    else block = rowFront;
   }
   // A page that starts with a divider gets empty front matter before it, or Obsidian, and the
   // next push, would read the divider as the start of front matter.
   if (block === null && /^---[ \t]*(?:\n|$)/.test(note)) block = EMPTY_FRONTMATTER;
-  return { note: (block ?? "") + note, body, ids };
+  return { note: (block ?? "") + note, frontmatterProblem, body, ids };
 }
 
 export interface PushInput extends CodecOptions {
