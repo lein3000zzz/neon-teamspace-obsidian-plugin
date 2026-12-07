@@ -177,6 +177,8 @@ describe("Obsidian syntax Neon holds as text", () => {
 
   it("keeps text Neon holds that Obsidian would hide as a comment", () => {
     both("100%% sure\n", "100%&#37; sure\n");
+    both("a \\%% b %%% c\n", "a \\%&#37; b %&#37;% c\n");
+    both("100\\%\\% sure\n", "100\\%\\% sure\n", d2);
   });
 
   it("keeps HTML Obsidian shows, but not text that only looks like a tag", () => {

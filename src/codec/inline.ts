@@ -406,12 +406,13 @@ export function pullInline(content: string, context: InlineContext, options: Cod
   if (context.lineStart && !context.table && !context.heading)
     pullLineStart(list, rewrite, options);
   for (let index = 0; index + 1 < list.length; index += 1) {
+    // `%%` written out in the line: text Neon holds that Obsidian would hide as a comment, and
+    // never send back. An escaped second `%` already keeps the two apart.
     if (
       charAt(list, index)?.ch === "%" &&
-      charAt(list, index + 1)?.ch === "%" &&
+      list[index + 1]?.raw === "%" &&
       rewrite.free(index, index + 2)
     ) {
-      // Text Neon holds that Obsidian would hide as a comment, and never send back.
       rewrite.replace(index + 1, index + 2, "&#37;");
       index += 1;
     }
