@@ -92,6 +92,36 @@ describe("loopbackRedirect", () => {
     }
   });
 
+  it("cancels the wait and stops listening when it closes before the browser comes back", async () => {
+    let handler: Parameters<HttpServerModule["createServer"]>[0] | null = null;
+    let closes = 0;
+    const fake: HttpServerModule = {
+      createServer: (handle) => {
+        handler = handle;
+        return {
+          listen: (_port, _host, callback) => callback(),
+          address: () => ({ port: 4321 }),
+          close: () => (closes += 1),
+          on: () => undefined,
+        };
+      },
+    };
+    const redirect = await loopbackRedirect(fake, timers);
+    const waiting = redirect.wait("s3");
+    redirect.close();
+    await expect(waiting).rejects.toThrow(/cancelled/);
+    expect(closes).toBe(1);
+    const answered: number[] = [];
+    handler!(
+      { method: "GET", url: `${LOOPBACK_PATH}?code=c&state=s3` },
+      { writeHead: (status) => answered.push(status), end: () => undefined },
+    );
+    expect(answered).toEqual([410]);
+    await expect(redirect.wait("s3")).rejects.toThrow(/cancelled/);
+    redirect.close();
+    expect(closes).toBe(1);
+  });
+
   it("keeps a callback that came before the wait, and ignores another state", async () => {
     const redirect = await loopbackRedirect(module, timers);
     try {

@@ -32,6 +32,8 @@ export default class NeonTeamspacePlugin extends Plugin {
   declare settings: NeonSettings;
   device!: DeviceState;
   private readonly callbacks = new ProtocolCallbacks(timers);
+  /** The redirect a sign-in waits on, closed if the plugin unloads first. */
+  private pending: Redirect | null = null;
 
   override async onload(): Promise<void> {
     this.settings = loadSettings(await this.loadData());
@@ -63,6 +65,8 @@ export default class NeonTeamspacePlugin extends Plugin {
 
   override onunload(): void {
     this.callbacks.cancelAll();
+    this.pending?.close();
+    this.pending = null;
   }
 
   async saveSettings(): Promise<void> {
@@ -148,7 +152,15 @@ export default class NeonTeamspacePlugin extends Plugin {
       return;
     }
     try {
-      await signIn(oauth, await this.redirect(), (url) => window.open(url));
+      // A sign-in started again replaces the one before, whose loopback server stops.
+      this.pending?.close();
+      const redirect = await this.redirect();
+      this.pending = redirect;
+      try {
+        await signIn(oauth, redirect, (url) => window.open(url));
+      } finally {
+        if (this.pending === redirect) this.pending = null;
+      }
       new Notice("Connected to Neon.");
     } catch (error) {
       new Notice(

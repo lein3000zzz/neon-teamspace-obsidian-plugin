@@ -102,12 +102,19 @@ export async function loopbackRedirect(
   timeout = SIGN_IN_TIMEOUT,
 ): Promise<Redirect> {
   let deliver: ((params: Record<string, string>) => void) | null = null;
+  let fail: ((error: Error) => void) | null = null;
+  let closed = false;
   const received: Record<string, string>[] = [];
   const server = http.createServer((request, response) => {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     if (request.method !== "GET" || url.pathname !== LOOPBACK_PATH) {
       response.writeHead(404, { "Content-Type": "text/html; charset=utf-8" });
       response.end(PAGE("Not found."));
+      return;
+    }
+    if (closed) {
+      response.writeHead(410, { "Content-Type": "text/html; charset=utf-8" });
+      response.end(PAGE("This sign-in has ended. Start it again in Obsidian."));
       return;
     }
     const params = Object.fromEntries(url.searchParams.entries());
@@ -132,9 +139,15 @@ export async function loopbackRedirect(
     uri: `http://127.0.0.1:${port}${LOOPBACK_PATH}`,
     wait: (state) =>
       new Promise((resolve, reject) => {
+        if (closed) {
+          reject(new Error("Signing in was cancelled."));
+          return;
+        }
         const accept = (params: Record<string, string>): boolean => {
           if (params.state !== state) return false;
           if (timer !== null) timers.clearTimeout(timer);
+          deliver = null;
+          fail = null;
           resolve(params);
           return true;
         };
@@ -142,12 +155,23 @@ export async function loopbackRedirect(
         deliver = (params) => {
           accept(params);
         };
+        fail = reject;
         timer = timers.setTimeout(() => {
+          deliver = null;
+          fail = null;
           reject(new Error("The browser did not come back; start signing in again."));
         }, timeout);
       }),
+    // Ends the sign-in: a wait still pending fails, and the server takes no more callbacks.
     close: () => {
+      if (closed) return;
+      closed = true;
       if (timer !== null) timers.clearTimeout(timer);
+      deliver = null;
+      received.length = 0;
+      const waiting = fail;
+      fail = null;
+      waiting?.(new Error("Signing in was cancelled."));
       server.close();
     },
   };
