@@ -16,6 +16,12 @@ export default defineConfig([
       },
     },
   },
+  // The settings tab draws itself in display(), which Obsidian before 1.13 needs: the plugin
+  // supports versions from 1.8.7, where declarative settings do not exist yet.
+  {
+    files: ["src/settings-tab.ts"],
+    rules: { "obsidianmd/settings-tab/prefer-setting-definitions": "off" },
+  },
   // The tests and scripts run on Node, outside Obsidian.
   {
     files: ["test/**/*.ts", "scripts/**/*.ts", "vitest.config.ts", "eslint.config.mts"],

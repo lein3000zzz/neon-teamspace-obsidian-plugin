@@ -1,0 +1,4 @@
+/* A setting whose value cannot be saved says why in its description. */
+.neon-teamspace-problem {
+  color: var(--text-error);
+}

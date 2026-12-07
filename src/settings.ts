@@ -1,0 +1,178 @@
+/**
+ * The plugin's settings, as `data.json` keeps them, and the rules each one follows. Nothing here
+ * touches Obsidian, so the rules are tested on their own.
+ */
+
+import type { OAuthState } from "./auth/oauth";
+
+export type SignInMethod = "oauth" | "token";
+
+/** How the browser comes back after the consent page: Obsidian's URI, or a loopback address. */
+export type ReturnRoute = "uri" | "loopback";
+
+export interface NeonSettings {
+  /** The server's address, such as `https://neon.example.com`. */
+  serverUrl: string;
+  signIn: SignInMethod;
+  /** The OAuth client and tokens, for `oauth`. */
+  oauth: SavedOAuth | null;
+  /** The API token pasted in, for `token`. */
+  apiToken: string;
+  returnRoute: ReturnRoute;
+  /** The ids of the workspaces to sync. */
+  workspaces: string[];
+  /** The vault folder Neon's workspaces go in; empty when it is first connected. */
+  rootFolder: string;
+  /** The name of the folder each workspace keeps its files in. */
+  attachmentsFolder: string;
+  /** The root folder this vault was connected with, once it was checked empty. */
+  connectedFolder: string | null;
+}
+
+/**
+ * The OAuth connection as `data.json` keeps it, with the device it was made on. `data.json`
+ * travels with the vault to other devices, and a refresh token works once: a connection is
+ * used only on the device that made it, so two devices never spend the same token.
+ */
+export interface SavedOAuth extends OAuthState {
+  device: string;
+}
+
+/**
+ * What belongs to this device alone, kept in Obsidian's local storage for the vault rather
+ * than in `data.json`, which other devices receive.
+ */
+export interface DeviceState {
+  /** A random id for this device. */
+  id: string;
+  /** Whether this device syncs with Neon; only one should when another tool syncs the vault. */
+  syncs: boolean;
+}
+
+/** This device's state from local storage, with a new id when it has none. */
+export function loadDevice(value: unknown, newId: () => string): DeviceState {
+  const saved = isRecord(value) ? value : {};
+  return {
+    id: typeof saved.id === "string" && saved.id !== "" ? saved.id : newId(),
+    syncs: saved.syncs === true,
+  };
+}
+
+export const DEFAULT_SETTINGS: NeonSettings = {
+  serverUrl: "",
+  signIn: "oauth",
+  oauth: null,
+  apiToken: "",
+  returnRoute: "uri",
+  workspaces: [],
+  rootFolder: "Neon",
+  attachmentsFolder: "_attachments",
+  connectedFolder: null,
+};
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function oauthState(value: unknown): SavedOAuth | null {
+  if (!isRecord(value) || typeof value.server !== "string" || typeof value.device !== "string") {
+    return null;
+  }
+  const tokens = value.tokens;
+  const valid =
+    isRecord(tokens) &&
+    typeof tokens.accessToken === "string" &&
+    typeof tokens.refreshToken === "string" &&
+    typeof tokens.expiresAt === "number" &&
+    typeof tokens.scope === "string";
+  return {
+    server: value.server,
+    device: value.device,
+    clientId: typeof value.clientId === "string" ? value.clientId : null,
+    tokens: valid
+      ? {
+          accessToken: tokens.accessToken as string,
+          refreshToken: tokens.refreshToken as string,
+          expiresAt: tokens.expiresAt as number,
+          scope: tokens.scope as string,
+        }
+      : null,
+  };
+}
+
+/** The settings from what `loadData` gave: anything missing or of the wrong type is the default. */
+export function loadSettings(data: unknown): NeonSettings {
+  const saved = isRecord(data) ? data : {};
+  const text = (key: keyof NeonSettings, fallback: string): string => {
+    const value = saved[key];
+    return typeof value === "string" ? value : fallback;
+  };
+  return {
+    serverUrl: text("serverUrl", DEFAULT_SETTINGS.serverUrl),
+    signIn: saved.signIn === "token" ? "token" : "oauth",
+    oauth: oauthState(saved.oauth),
+    apiToken: text("apiToken", DEFAULT_SETTINGS.apiToken),
+    returnRoute: saved.returnRoute === "loopback" ? "loopback" : "uri",
+    workspaces: Array.isArray(saved.workspaces)
+      ? saved.workspaces.filter((id): id is string => typeof id === "string")
+      : [],
+    rootFolder: text("rootFolder", DEFAULT_SETTINGS.rootFolder),
+    attachmentsFolder: text("attachmentsFolder", DEFAULT_SETTINGS.attachmentsFolder),
+    connectedFolder: typeof saved.connectedFolder === "string" ? saved.connectedFolder : null,
+  };
+}
+
+/** What is wrong with a server address, or null. Tokens travel over https alone, or to this machine. */
+export function checkServerUrl(value: string): string | null {
+  const trimmed = value.trim();
+  if (trimmed === "") return "Enter the address of your Neon Teamspace server.";
+  let url: URL;
+  try {
+    url = new URL(trimmed);
+  } catch {
+    return "Enter a full address, such as https://neon.example.com.";
+  }
+  if (url.username !== "" || url.password !== "")
+    return "Leave the user name and password out of the address.";
+  if (url.search !== "" || url.hash !== "")
+    return "Leave the query and fragment out of the address.";
+  const loopback = ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && loopback)) {
+    return "Use https; plain http is only for a server on this machine.";
+  }
+  return null;
+}
+
+/** A server address as the plugin keeps it: no trailing slash. */
+export function normaliseServerUrl(value: string): string {
+  const url = new URL(value.trim());
+  return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
+}
+
+const RESERVED = /[\\:*?"<>|#^[\]]/;
+
+/** What is wrong with a folder path in the vault, or null. */
+export function checkFolderPath(value: string, configDir: string): string | null {
+  const path = value.trim().replace(/^\/+|\/+$/g, "");
+  if (path === "") return "Choose a folder; Neon's pages never go at the top of the vault.";
+  const parts = path.split("/");
+  if (parts.some((part) => part === "" || part === "." || part === "..")) {
+    return "A folder name cannot be empty, . or ..";
+  }
+  if (parts.some((part) => part.startsWith(".")))
+    return "Obsidian hides folders whose name starts with a dot.";
+  if (parts.some((part) => RESERVED.test(part)))
+    return 'A folder name cannot hold \\ : * ? " < > | # ^ [ or ].';
+  if (parts[0] === configDir) return "The vault's settings folder cannot hold Neon's pages.";
+  return null;
+}
+
+/** What is wrong with the attachments folder's name, or null. It is one name, not a path. */
+export function checkFolderName(value: string): string | null {
+  const name = value.trim();
+  if (name === "") return "Name the attachments folder.";
+  if (name.includes("/")) return "Give one folder name, without slashes.";
+  if (name.startsWith(".")) return "Obsidian hides folders whose name starts with a dot.";
+  if (RESERVED.test(name)) return 'A folder name cannot hold \\ : * ? " < > | # ^ [ or ].';
+  return null;
+}
