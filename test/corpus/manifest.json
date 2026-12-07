@@ -111,6 +111,11 @@
       "name": "neon-extensions",
       "about": "Neon's ::: blocks and an empty paragraph.",
       "lineBreaks": "hard"
+    },
+    {
+      "name": "percent-signs",
+      "about": "%% in text, links, mentions, wikilinks, a table, a ::: line and math, which the note keeps apart so no push cuts it as a comment.",
+      "lineBreaks": "hard"
     }
   ]
 }

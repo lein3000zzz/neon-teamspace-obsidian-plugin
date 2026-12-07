@@ -6,6 +6,7 @@
  * of the other.
  */
 
+import { hideCommentMarks, showCommentMarks } from "./comments";
 import { escapeLineStart, escapeText } from "./escape";
 import { pullInline, pullLinks, pushInline, pushLinks, type InlineContext } from "./inline";
 import { classify, continues, joinLines, splitLines, type Line } from "./lines";
@@ -82,7 +83,8 @@ export function pullBody(body: string, options: CodecOptions): string {
     if (end < 0) continue;
     for (let at = start; at <= end; at += 1) {
       const content = placed[at]!.content;
-      out[at] = placed[at]!.prefix + decode(at < end ? content.slice(0, -1) : content);
+      out[at] =
+        placed[at]!.prefix + hideCommentMarks(decode(at < end ? content.slice(0, -1) : content));
       done.add(at);
     }
     start = end;
@@ -104,11 +106,12 @@ export function pullBody(body: string, options: CodecOptions): string {
         ) {
           content = content.slice(0, -1);
         }
-        out[index] = line.prefix + content + line.suffix;
+        out[index] = line.prefix + hideCommentMarks(content) + line.suffix;
         break;
       }
       case "extension":
-        out[index] = line.prefix + extension(line.content, options, pullInline, pullLinks);
+        out[index] =
+          line.prefix + hideCommentMarks(extension(line.content, options, pullInline, pullLinks));
         break;
       default:
         break;
@@ -158,7 +161,7 @@ export function pushBody(body: string, options: CodecOptions): string {
     const mathPrefix = math.get(index);
     if (mathPrefix !== undefined) {
       // Math is text to Neon: every character escaped, each line its own, kept by a hard break.
-      const content = lines[index]!.slice(mathPrefix.length).trimEnd();
+      const content = showCommentMarks(lines[index]!.slice(mathPrefix.length).trimEnd());
       const escaped = escapeLineStart(
         escapeText(content, { dialect: options.dialect }),
         options.dialect,
@@ -170,7 +173,7 @@ export function pushBody(body: string, options: CodecOptions): string {
       case "text":
       case "heading":
       case "table": {
-        let content = pushInline(line.content, context(line), options);
+        let content = pushInline(showCommentMarks(line.content), context(line), options);
         const next = placed[index + 1];
         const header = calloutHeader(line);
         const breaks =
@@ -185,7 +188,8 @@ export function pushBody(body: string, options: CodecOptions): string {
         break;
       }
       case "extension":
-        out[index] = line.prefix + extension(line.content, options, pushInline, pushLinks);
+        out[index] =
+          line.prefix + extension(showCommentMarks(line.content), options, pushInline, pushLinks);
         break;
       default:
         break;

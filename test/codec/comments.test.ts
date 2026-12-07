@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { extractComments, insertComments } from "../../src/codec/comments";
+import {
+  extractComments,
+  hideCommentMarks,
+  insertComments,
+  showCommentMarks,
+} from "../../src/codec/comments";
 
 const roundTrip = (note: string): void => {
   const { text, comments } = extractComments(note);
@@ -78,5 +83,24 @@ describe("insertComments", () => {
     expect(insertComments("Entirely different.\n", comments)).toBe(
       "Entirely different.\n\n%%keep me%%\n",
     );
+  });
+});
+
+describe("hideCommentMarks", () => {
+  it("leaves no %% to cut outside code, and shows each again", () => {
+    for (const line of [
+      "50%% off",
+      "%%%",
+      "%%%%",
+      "\\%% and \\\\%%",
+      '[50%% off](https://e.com/a%%b "t%%") <https://e.com/%%>',
+      "[[50%% off]] and `%%code%%` and `` a`%%`b ``",
+      "an unclosed `%% code and %% then",
+    ]) {
+      const hidden = hideCommentMarks(line);
+      expect(extractComments(hidden).comments).toEqual([]);
+      expect(showCommentMarks(hidden)).toBe(line);
+    }
+    expect(hideCommentMarks("100%% `%%` \\%%")).toBe("100%&#37; `%%` \\%&#37;");
   });
 });

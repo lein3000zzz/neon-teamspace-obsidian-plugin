@@ -42,6 +42,23 @@ interface Span {
   closed?: boolean;
 }
 
+/**
+ * Where the code span whose backticks start at `column` ends: past its closing run, or past
+ * the opening run when nothing closes it.
+ */
+function codeSpanEnd(line: string, column: number): number {
+  let run = column;
+  while (run < line.length && line[run] === "`") run += 1;
+  const fence = "`".repeat(run - column);
+  let close = line.indexOf(fence, run);
+  while (close >= 0 && line[close + fence.length] === "`") {
+    let skip = close;
+    while (line[skip] === "`") skip += 1;
+    close = line.indexOf(fence, skip);
+  }
+  return close >= 0 ? close + fence.length : run;
+}
+
 /** The first comment in `text` at or after `from`, outside code. */
 function nextComment(text: string, from: number): Span | null {
   const { lines } = splitLines(text);
@@ -60,16 +77,7 @@ function nextComment(text: string, from: number): Span | null {
           continue;
         }
         if (c === "`") {
-          let run = column;
-          while (run < line.length && line[run] === "`") run += 1;
-          const fence = "`".repeat(run - column);
-          let close = line.indexOf(fence, run);
-          while (close >= 0 && line[close + fence.length] === "`") {
-            let skip = close;
-            while (line[skip] === "`") skip += 1;
-            close = line.indexOf(fence, skip);
-          }
-          column = close >= 0 ? close + fence.length : run;
+          column = codeSpanEnd(line, column);
           continue;
         }
         const opener = OPENERS.find(([open]) => line.startsWith(open, column));
@@ -87,6 +95,67 @@ function nextComment(text: string, from: number): Span | null {
     lineStart = lineEnd + 1;
   }
   return null;
+}
+
+/** How a pulled note writes the second `%` of a `%%` in Neon's text: a character reference. */
+const PERCENT = "&#37;";
+
+/**
+ * Walks a line as `nextComment` reads it, past escapes and code spans, and rewrites each `%`
+ * that follows one: as `&#37;` to hide the pair, and back from it to show the pair again.
+ */
+function rewriteMarks(line: string, show: boolean): string {
+  let out = "";
+  // Whether the last character outside code stood for `%`.
+  let percent = false;
+  let column = 0;
+  while (column < line.length) {
+    const c = line[column]!;
+    if (c === "\\" && column + 1 < line.length && isPunctuation(line[column + 1]!)) {
+      out += line.slice(column, column + 2);
+      percent = line[column + 1] === "%";
+      column += 2;
+      continue;
+    }
+    if (c === "`") {
+      const end = codeSpanEnd(line, column);
+      out += line.slice(column, end);
+      percent = false;
+      column = end;
+      continue;
+    }
+    if (percent && show && line.startsWith(PERCENT, column)) {
+      out += "%";
+      percent = false;
+      column += PERCENT.length;
+      continue;
+    }
+    if (percent && !show && c === "%") {
+      out += PERCENT;
+      percent = false;
+      column += 1;
+      continue;
+    }
+    out += c;
+    percent = c === "%";
+    column += 1;
+  }
+  return out;
+}
+
+/**
+ * A pulled line without a `%%` that a push would cut as a comment: the second `%` of each is
+ * written `&#37;`, which reads the same, wherever it stands outside code: in text, a link's
+ * text, destination or title, an autolink, or a wikilink. Obsidian would hide what follows a
+ * `%%`, and the next push would take it from the page.
+ */
+export function hideCommentMarks(line: string): string {
+  return rewriteMarks(line, false);
+}
+
+/** A line of a note to push, with each `%%` that `hideCommentMarks` wrote otherwise put back. */
+export function showCommentMarks(line: string): string {
+  return rewriteMarks(line, true);
 }
 
 const ONLY_QUOTES = /^(?:[ \t]*>[ \t]?)*[ \t]*$/;

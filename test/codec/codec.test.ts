@@ -203,6 +203,55 @@ describe("Obsidian syntax Neon holds as text", () => {
     both("100\\%\\% sure\n", "100\\%\\% sure\n", d2);
   });
 
+  it("keeps a %% apart in links, mentions, wikilinks, ::: lines and math too", () => {
+    const plain: CodecOptions = { ...d1, index: NO_LINKS };
+    for (const options of [plain, { ...plain, dialect: 2 } as CodecOptions]) {
+      both(
+        "See [50%% off](https://example.com) and [save 20%% more](https://example.com/b) today.\n",
+        "See [50%&#37; off](https://example.com) and [save 20%&#37; more](https://example.com/b) today.\n",
+        options,
+      );
+      both(
+        "See [50%% off](https://example.com/a%%b).\n\nThe next paragraph.\n",
+        "See [50%&#37; off](https://example.com/a%&#37;b).\n\nThe next paragraph.\n",
+        options,
+      );
+      both(
+        "<https://e.com/a%%b> and <https://e.com/c%%d>\n",
+        "<https://e.com/a%&#37;b> and <https://e.com/c%&#37;d>\n",
+        options,
+      );
+    }
+    for (const options of [d1, d2]) {
+      both(
+        `See @[50%% off](page:${ROADMAP}) and ![a 100%% cat](https://e.com/cat.png).\n`,
+        `See @[50%&#37; off](page:${ROADMAP}) and ![a 100%&#37; cat](https://e.com/cat.png).\n`,
+        options,
+      );
+      both(
+        ":::file [Report 50%% final.pdf](/api/v1/files/0193a5b2-0000-7000-8000-0000000000f2)\n\nAfter.\n",
+        ":::file [Report 50%&#37; final.pdf](Quarterly%20report.pdf)\n\nAfter.\n",
+        options,
+      );
+    }
+    both("\\[\\[50%% off\\]\\] and `%%code%%`\n", "[[50%&#37; off]] and `%%code%%`\n");
+    both("[[50%% off]] and `%%code%%`\n", "[[50%&#37; off]] and `%%code%%`\n", d2);
+    both("| a |\n| --- |\n| \\[\\[50%% off\\]\\] |\n", "| a |\n| --- |\n| [[50%&#37; off]] |\n");
+    both("$$\\\nx %% y\\\n$$\n", "$$\nx %&#37; y\n$$\n");
+  });
+
+  it("pulls the same note each time with the note before it, %% and all", () => {
+    const markdown =
+      "See [50%% off](https://example.com) and [save 20%% more](https://example.com/b).\n";
+    let note = toNote(markdown);
+    for (let time = 0; time < 3; time += 1) {
+      const again = pull({ ...d1, markdown, previous: note }).note;
+      expect(again).toBe(note);
+      note = again;
+    }
+    expect(push({ ...d1, note }).comments).toEqual([]);
+  });
+
   it("keeps HTML Obsidian shows, but not text that only looks like a tag", () => {
     both("\\<kbd>Ctrl\\</kbd> and \\<sup>2\\</sup>\n", "<kbd>Ctrl</kbd> and <sup>2</sup>\n");
     both("\\<angles> and \\<!-- text -->\n", "\\<angles> and \\<!-- text -->\n");

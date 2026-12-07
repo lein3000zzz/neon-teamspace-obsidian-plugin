@@ -30,11 +30,14 @@ export function basename(link: string): string {
 
 /**
  * Whether text can stand in a wikilink, as its link or its alias: nothing that would end it
- * early or run into its brackets.
+ * early or run into its brackets, and no `%%`, which Obsidian would read as a comment.
  */
 export function fitsWikilink(text: string): boolean {
   return (
-    text !== "" && !/\[\[|\]\]|\||[\r\n]/.test(text) && !text.startsWith("[") && !text.endsWith("]")
+    text !== "" &&
+    !/\[\[|\]\]|\||%%|[\r\n]/.test(text) &&
+    !text.startsWith("[") &&
+    !text.endsWith("]")
   );
 }
 
