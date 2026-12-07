@@ -1,0 +1,620 @@
+/**
+ * The inline transforms, one line of content at a time, in both directions.
+ *
+ * Pulling turns Neon's markdown into a note: page mentions become wikilinks, file URLs become
+ * paths in the vault, and the Obsidian syntax Neon keeps as plain text (wikilinks to notes it
+ * does not know, embeds, math, footnotes, tags, block references) loses the escapes Neon's
+ * writer gave it, so Obsidian reads it again. Pushing does the reverse, escaping that syntax
+ * exactly as Neon's writer would, so a line that went out and came back is written the same.
+ * Everything else is left as it was written.
+ */
+
+import { escapeLineStart, escapeText } from "./escape";
+import {
+  basename,
+  decodeLinkPath,
+  encodeLinkPath,
+  fitsWikilink,
+  formatNeonEmbed,
+  formatWikilink,
+  isFileUrl,
+  isLocalPath,
+  mentionTarget,
+  parseWikilink,
+} from "./links";
+import { decode, htmlTag, pieces, type CharPiece, type LinkPiece, type Piece } from "./pieces";
+import type { CodecOptions } from "./types";
+
+/** Where a line of content stands. */
+export interface InlineContext {
+  /** In a heading. */
+  heading: boolean;
+  /** A table row. */
+  table: boolean;
+  /** In a quote, where a line may open a callout. */
+  quote: boolean;
+  /** Neon escapes what would open a block at the start of this content. */
+  lineStart: boolean;
+  /** In no quote or list item, so a lone image is a block of its own. */
+  topLevel: boolean;
+}
+
+type Direction = "pull" | "push";
+
+/** Replacements of runs of pieces, which never overlap. */
+class Rewrite {
+  private readonly taken: boolean[];
+  private readonly edits = new Map<number, { end: number; raw: string }>();
+
+  constructor(readonly list: readonly Piece[]) {
+    this.taken = list.map(() => false);
+  }
+
+  free(start: number, end: number): boolean {
+    if (start < 0 || end > this.list.length) return false;
+    for (let index = start; index < end; index += 1) if (this.taken[index]) return false;
+    return true;
+  }
+
+  replace(start: number, end: number, raw: string): void {
+    for (let index = start; index < end; index += 1) this.taken[index] = true;
+    this.edits.set(start, { end, raw });
+  }
+
+  /** Takes a run so that no later transform touches it, changing nothing. */
+  keep(start: number, end: number): void {
+    for (let index = start; index < end; index += 1) this.taken[index] = true;
+  }
+
+  text(): string {
+    let out = "";
+    let index = 0;
+    while (index < this.list.length) {
+      const edit = this.edits.get(index);
+      if (edit) {
+        out += edit.raw;
+        index = edit.end;
+      } else {
+        out += this.list[index]!.raw;
+        index += 1;
+      }
+    }
+    return out;
+  }
+}
+
+function charAt(list: readonly Piece[], index: number): CharPiece | null {
+  const piece = list[index];
+  return piece?.kind === "char" ? piece : null;
+}
+
+/**
+ * Whether the piece at `index` is the character `ch`, as a delimiter of the direction: when
+ * pulling, Neon's escaped form counts, since its writer escapes the brackets of the literal
+ * text it holds; when pushing, an escape in the note means the character is not syntax.
+ */
+function is(list: readonly Piece[], index: number, ch: string, direction: Direction): boolean {
+  const piece = charAt(list, index);
+  return piece !== null && piece.ch === ch && (direction === "pull" || !piece.escaped);
+}
+
+/** Whether the piece at `index` ends a table cell: an unescaped `|` in a row. */
+function separator(list: readonly Piece[], index: number, table: boolean): boolean {
+  return table && is(list, index, "|", "push");
+}
+
+function space(piece: CharPiece | null): boolean {
+  return piece !== null && /^\s$/u.test(piece.ch);
+}
+
+/** The pieces as written. */
+function rawOf(list: readonly Piece[], start: number, end: number): string {
+  return list
+    .slice(start, end)
+    .map((piece) => piece.raw)
+    .join("");
+}
+
+/** The text the pieces stand for. */
+function textOf(list: readonly Piece[], start: number, end: number): string {
+  return list
+    .slice(start, end)
+    .map((piece) => (piece.kind === "char" ? piece.ch : piece.raw))
+    .join("");
+}
+
+/** Whether every piece but those in `start..end` is white space. */
+function alone(list: readonly Piece[], start: number, end: number): boolean {
+  return list.every(
+    (piece, index) =>
+      (index >= start && index < end) || (piece.kind === "char" && /^\s$/u.test(piece.ch)),
+  );
+}
+
+/** The end of the math that opens at `index`, `$…$` or `$$…$$`, or null. */
+function findMath(
+  list: readonly Piece[],
+  index: number,
+  direction: Direction,
+  table: boolean,
+): number | null {
+  if (!is(list, index, "$", direction) || is(list, index - 1, "$", direction)) return null;
+  if (is(list, index + 1, "$", direction)) {
+    for (let at = index + 2; at + 1 < list.length; at += 1) {
+      if (separator(list, at, table)) return null;
+      if (is(list, at, "$", direction) && is(list, at + 1, "$", direction)) {
+        return at > index + 2 ? at + 2 : null;
+      }
+    }
+    return null;
+  }
+  const first = charAt(list, index + 1);
+  if (first === null || space(first)) return null;
+  for (let at = index + 1; at < list.length; at += 1) {
+    if (separator(list, at, table)) return null;
+    if (!is(list, at, "$", direction)) continue;
+    const before = charAt(list, at - 1);
+    const after = charAt(list, at + 1);
+    if (
+      at > index + 1 &&
+      before !== null &&
+      !space(before) &&
+      !(after !== null && /^[0-9]$/.test(after.ch))
+    ) {
+      return at + 1;
+    }
+  }
+  return null;
+}
+
+interface Bracketed {
+  end: number;
+  innerStart: number;
+  innerEnd: number;
+}
+
+/** The wikilink that opens at `index`, `[[…]]`, or null. */
+function findWikilink(
+  list: readonly Piece[],
+  index: number,
+  direction: Direction,
+  table: boolean,
+): Bracketed | null {
+  if (!is(list, index, "[", direction) || !is(list, index + 1, "[", direction)) return null;
+  for (let at = index + 2; at + 1 < list.length; at += 1) {
+    if (list[at]!.kind === "link" || separator(list, at, table)) return null;
+    if (is(list, at, "]", direction) && is(list, at + 1, "]", direction)) {
+      return at > index + 2 ? { end: at + 2, innerStart: index + 2, innerEnd: at } : null;
+    }
+  }
+  return null;
+}
+
+/** The footnote reference that opens at `index`, `[^label]`, or null. */
+function findFootnote(
+  list: readonly Piece[],
+  index: number,
+  direction: Direction,
+  table: boolean,
+): Bracketed | null {
+  if (!is(list, index, "[", direction) || !is(list, index + 1, "^", direction)) return null;
+  for (let at = index + 2; at < list.length; at += 1) {
+    const piece = charAt(list, at);
+    if (piece === null || space(piece) || separator(list, at, table)) return null;
+    if (is(list, at, "]", direction)) {
+      return at > index + 2 ? { end: at + 1, innerStart: index + 2, innerEnd: at } : null;
+    }
+  }
+  return null;
+}
+
+/** The callout header that opens the content, `[!type]` and its fold sign, or null. */
+function findCallout(list: readonly Piece[], direction: Direction): Bracketed | null {
+  if (!is(list, 0, "[", direction) || !is(list, 1, "!", "pull")) return null;
+  for (let at = 2; at < list.length; at += 1) {
+    const piece = charAt(list, at);
+    if (piece === null) return null;
+    if (is(list, at, "]", direction))
+      return at > 2 ? { end: at + 1, innerStart: 2, innerEnd: at } : null;
+    if (!/^[\p{L}\p{N}_-]$/u.test(piece.ch)) return null;
+  }
+  return null;
+}
+
+/** An embedded page as dialect 2 writes it, `![[Title]]{page:<id>}`, opening at `index`. */
+function findNeonEmbed(
+  list: readonly Piece[],
+  index: number,
+): { end: number; inner: string; id: string } | null {
+  if (!is(list, index, "!", "pull")) return null;
+  const link = findWikilink(list, index + 1, "pull", false);
+  if (!link) return null;
+  const rest = textOf(list, link.end, Math.min(list.length, link.end + 80));
+  const match = /^\{page:([0-9A-Za-z-]+)\}/.exec(rest);
+  if (!match) return null;
+  let end = link.end;
+  let consumed = 0;
+  while (consumed < match[0].length) {
+    consumed += (list[end]!.kind === "char" ? (list[end] as CharPiece).ch : list[end]!.raw).length;
+    end += 1;
+  }
+  return { end, inner: textOf(list, link.innerStart, link.innerEnd), id: match[1]! };
+}
+
+function hasWordBefore(list: readonly Piece[], index: number): boolean {
+  return index === 0 || space(charAt(list, index - 1));
+}
+
+/** The HTML tags Neon reads as styles and line breaks; any other stays text in Neon. */
+const NEON_TAGS = new Set(["u", "strong", "em", "del", "br"]);
+
+/**
+ * HTML elements a note may use for what markdown has no syntax for, which Obsidian shows. Neon
+ * holds them as text; pulled, they are HTML again. A tag of another name stays text in the note
+ * too, so text that only looks like a tag never vanishes into the page's HTML.
+ */
+const NOTE_TAGS = new Set(
+  (
+    "a abbr b bdi bdo big blockquote center cite code dd details div dl dt figcaption figure font " +
+    "h1 h2 h3 h4 h5 h6 hr i img ins kbd li mark ol p pre q s samp small span strike sub summary " +
+    "sup table tbody td th thead time tr tt ul var wbr"
+  ).split(" "),
+);
+
+/** The end of an escaped HTML tag that opens at `index`, `\<kbd>`, and the tag as text. */
+function findEscapedTag(
+  list: readonly Piece[],
+  index: number,
+): { end: number; text: string } | null {
+  const first = charAt(list, index);
+  if (first === null || first.ch !== "<" || !first.escaped) return null;
+  let text = "";
+  for (let at = index; at < list.length && at < index + 400; at += 1) {
+    const piece = list[at]!;
+    if (piece.kind !== "char") return null;
+    text += piece.ch;
+    if (piece.ch === ">" && !piece.escaped) {
+      const tag = htmlTag(text);
+      return tag && tag.raw === text && NOTE_TAGS.has(tag.name) ? { end: at + 1, text } : null;
+    }
+  }
+  return null;
+}
+
+/** Text for a note's table cell, where a `|` that is not a separator is escaped. */
+function cellText(text: string, context: InlineContext): string {
+  return context.table ? text.replace(/\|/g, "\\|") : text;
+}
+
+// Pulling: Neon's markdown to a note.
+
+function pullLink(
+  link: LinkPiece,
+  context: InlineContext,
+  options: CodecOptions,
+  lone: boolean,
+  wikilinks = true,
+): string {
+  if (link.mention) {
+    if (!wikilinks) return link.raw;
+    const target = mentionTarget(link.destination);
+    if (target?.kind !== "page") return link.raw;
+    const path = options.index.pageLink(target.id, options.path);
+    const label = decode(link.text);
+    if (path === null || !fitsWikilink(path) || !fitsWikilink(label)) return link.raw;
+    return formatWikilink(path, label, { table: context.table });
+  }
+  if (!isFileUrl(link.destination)) return link.raw;
+  const path = options.index.fileLink(link.destination, options.path);
+  if (path === null) return link.raw;
+  const text = decode(link.text);
+  const plain = wikilinks && link.title === null && text === basename(path) && fitsWikilink(path);
+  if (plain && (!link.image || (lone && context.topLevel))) {
+    return formatWikilink(path, null, { embed: link.image, table: context.table });
+  }
+  return link.head + encodeLinkPath(path) + link.tail;
+}
+
+/** A line of content from Neon's markdown, as a note holds it. */
+export function pullInline(content: string, context: InlineContext, options: CodecOptions): string {
+  const list = pieces(content);
+  const rewrite = new Rewrite(list);
+  list.forEach((piece, index) => {
+    if (piece.kind === "link") {
+      rewrite.replace(
+        index,
+        index + 1,
+        pullLink(piece, context, options, alone(list, index, index + 1)),
+      );
+    }
+  });
+  if (options.dialect >= 2) {
+    for (let index = 0; index < list.length; index += 1) {
+      const embed = findNeonEmbed(list, index);
+      if (!embed || !rewrite.free(index, embed.end)) continue;
+      const parts = parseWikilink(embed.inner);
+      const path = options.index.pageLink(embed.id, options.path);
+      if (path === null || !fitsWikilink(path)) {
+        rewrite.keep(index, embed.end);
+      } else {
+        rewrite.replace(
+          index,
+          embed.end,
+          formatWikilink(path, parts.alias, { embed: true, table: context.table }),
+        );
+      }
+      index = embed.end - 1;
+    }
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    const end = findMath(list, index, "pull", context.table);
+    if (end === null || !rewrite.free(index, end)) continue;
+    rewrite.replace(index, end, cellText(textOf(list, index, end), context));
+    index = end - 1;
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    const link = findWikilink(list, index, "pull", context.table);
+    if (!link) continue;
+    const embed = is(list, index - 1, "!", "pull") && rewrite.free(index - 1, index);
+    const start = embed ? index - 1 : index;
+    if (!rewrite.free(start, link.end)) continue;
+    const inner = cellText(textOf(list, link.innerStart, link.innerEnd), context);
+    rewrite.replace(start, link.end, `${embed ? "!" : ""}[[${inner}]]`);
+    index = link.end - 1;
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    const note = findFootnote(list, index, "pull", context.table);
+    if (!note || !rewrite.free(index, note.end)) continue;
+    rewrite.replace(
+      index,
+      note.end,
+      cellText(`[^${textOf(list, note.innerStart, note.innerEnd)}]`, context),
+    );
+    index = note.end - 1;
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    // HTML Obsidian shows and Neon keeps as text, such as `<kbd>`.
+    const tag = findEscapedTag(list, index);
+    if (!tag || !rewrite.free(index, tag.end)) continue;
+    rewrite.replace(index, tag.end, tag.text);
+    index = tag.end - 1;
+  }
+  if (options.dialect === 1 && context.quote && context.lineStart) {
+    const callout = findCallout(list, "pull");
+    if (callout && rewrite.free(0, callout.end)) {
+      rewrite.replace(0, callout.end, `[!${textOf(list, callout.innerStart, callout.innerEnd)}]`);
+    }
+  }
+  list.forEach((piece, index) => {
+    if (piece.kind !== "char" || !piece.escaped || !rewrite.free(index, index + 1)) return;
+    const next = charAt(list, index + 1);
+    if (
+      piece.ch === "#" &&
+      hasWordBefore(list, index) &&
+      next !== null &&
+      !space(next) &&
+      next.ch !== "#"
+    ) {
+      // A tag, which Neon escapes where a `#` could open or close a heading.
+      rewrite.replace(index, index + 1, "#");
+    } else if (piece.ch === "^" && hasWordBefore(list, index)) {
+      // A block reference at the end of a line.
+      const rest = textOf(list, index + 1, list.length);
+      if (/^[A-Za-z0-9-]+\s*$/.test(rest)) rewrite.replace(index, index + 1, "^");
+    }
+  });
+  if (context.lineStart && !context.table && !context.heading)
+    pullLineStart(list, rewrite, options);
+  for (let index = 0; index + 1 < list.length; index += 1) {
+    if (
+      charAt(list, index)?.ch === "%" &&
+      charAt(list, index + 1)?.ch === "%" &&
+      rewrite.free(index, index + 2)
+    ) {
+      // Text Neon holds that Obsidian would hide as a comment, and never send back.
+      rewrite.replace(index + 1, index + 2, "&#37;");
+      index += 1;
+    }
+  }
+  return rewrite.text();
+}
+
+/**
+ * Neon escapes `-`, `+`, `=` and `1.` at the start of every line of a block, whether or not
+ * they would open one. The escape goes where nothing would: `-x`, `+1`, `=5`, `1.5`.
+ */
+function pullLineStart(list: readonly Piece[], rewrite: Rewrite, options: CodecOptions): void {
+  const text = textOf(list, 0, list.length);
+  const first = charAt(list, 0);
+  if (first?.escaped && rewrite.free(0, 1)) {
+    const next = charAt(list, 1);
+    const opens = next === null || space(next);
+    if ((first.ch === "-" && !opens && !/^-+\s*$/.test(text)) || (first.ch === "+" && !opens)) {
+      rewrite.replace(0, 1, first.ch);
+    }
+    if (
+      first.ch === "=" &&
+      !opens &&
+      !/^=+\s*$/.test(text) &&
+      (options.dialect === 1 || next.ch !== "=")
+    ) {
+      rewrite.replace(0, 1, "=");
+    }
+    return;
+  }
+  let digits = 0;
+  while (
+    charAt(list, digits) !== null &&
+    !charAt(list, digits)!.escaped &&
+    /^[0-9]$/.test(charAt(list, digits)!.ch)
+  ) {
+    digits += 1;
+  }
+  const mark = charAt(list, digits);
+  const after = charAt(list, digits + 1);
+  if (
+    digits >= 1 &&
+    digits <= 9 &&
+    mark?.escaped &&
+    (mark.ch === "." || mark.ch === ")") &&
+    after !== null &&
+    !space(after) &&
+    rewrite.free(digits, digits + 1)
+  ) {
+    rewrite.replace(digits, digits + 1, mark.ch);
+  }
+}
+
+/**
+ * A line of one of Neon's `:::` blocks other than a toggle: a file's link keeps the form the
+ * block needs, and points at the file in the vault.
+ */
+export function pullLinks(content: string, options: CodecOptions): string {
+  const context: InlineContext = {
+    heading: false,
+    table: false,
+    quote: false,
+    lineStart: false,
+    topLevel: false,
+  };
+  return pieces(content)
+    .map((piece) =>
+      piece.kind === "link" ? pullLink(piece, context, options, false, false) : piece.raw,
+    )
+    .join("");
+}
+
+// Pushing: a note to Neon's markdown.
+
+function pushLink(link: LinkPiece, options: CodecOptions): string {
+  if (link.mention || !isLocalPath(link.destination)) return link.raw;
+  const file = options.index.resolveFile(decodeLinkPath(link.destination), options.path);
+  return file === null ? link.raw : link.head + file.url + link.tail;
+}
+
+/** Neon's markdown for a wikilink or an embed, given its text between the brackets. */
+function pushWikilink(
+  inner: string,
+  embed: boolean,
+  lone: boolean,
+  context: InlineContext,
+  options: CodecOptions,
+): string {
+  const parts = parseWikilink(inner);
+  if (parts.subpath === "" && parts.target !== "") {
+    if (embed) {
+      const page =
+        options.dialect >= 2 ? options.index.resolvePage(parts.target, options.path) : null;
+      if (page) return formatNeonEmbed(page.title, parts.alias, page.id);
+      const file =
+        parts.alias === null && lone ? options.index.resolveFile(parts.target, options.path) : null;
+      if (file) return `![${escapeText(basename(parts.target))}](${file.url})`;
+    } else {
+      const label = parts.alias ?? basename(parts.target);
+      const page = options.index.resolvePage(parts.target, options.path);
+      if (page) return `@[${escapeText(label)}](page:${page.id})`;
+      const file = options.index.resolveFile(parts.target, options.path);
+      if (file) return `[${escapeText(label, { cell: context.table })}](${file.url})`;
+    }
+  }
+  return escapeText(`${embed ? "!" : ""}[[${inner}]]`, {
+    cell: context.table,
+    heading: context.heading,
+  });
+}
+
+/** A line of content from a note, as Neon's markdown. */
+export function pushInline(content: string, context: InlineContext, options: CodecOptions): string {
+  const list = pieces(content);
+  const rewrite = new Rewrite(list);
+  const escape = (text: string): string =>
+    escapeText(text, { cell: context.table, heading: context.heading });
+  const cell = (raw: string): string => (context.table ? raw.replace(/\\\|/g, "|") : raw);
+  list.forEach((piece, index) => {
+    if (piece.kind === "link") rewrite.replace(index, index + 1, pushLink(piece, options));
+    if (piece.kind === "opaque" && piece.tag !== undefined && !NEON_TAGS.has(piece.tag)) {
+      rewrite.replace(index, index + 1, escape(piece.raw));
+    }
+  });
+  for (let index = 0; index < list.length; index += 1) {
+    const end = findMath(list, index, "push", context.table);
+    if (end === null || !rewrite.free(index, end)) continue;
+    rewrite.replace(index, end, escape(cell(rawOf(list, index, end))));
+    index = end - 1;
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    const link = findWikilink(list, index, "push", context.table);
+    if (!link) continue;
+    const embed = is(list, index - 1, "!", "push") && rewrite.free(index - 1, index);
+    const start = embed ? index - 1 : index;
+    if (!rewrite.free(start, link.end)) continue;
+    const inner = cell(rawOf(list, link.innerStart, link.innerEnd));
+    const lone = context.topLevel && alone(list, start, link.end);
+    rewrite.replace(start, link.end, pushWikilink(inner, embed, lone, context, options));
+    index = link.end - 1;
+  }
+  for (let index = 0; index < list.length; index += 1) {
+    const note = findFootnote(list, index, "push", context.table);
+    if (!note || !rewrite.free(index, note.end)) continue;
+    rewrite.replace(index, note.end, escape(cell(rawOf(list, index, note.end))));
+    index = note.end - 1;
+  }
+  if (options.dialect === 1 && context.quote && context.lineStart) {
+    const callout = findCallout(list, "push");
+    if (callout && rewrite.free(0, callout.end)) {
+      rewrite.replace(0, callout.end, escape(rawOf(list, 0, callout.end)));
+    }
+  }
+  if (context.heading) {
+    list.forEach((piece, index) => {
+      if (
+        piece.kind === "char" &&
+        !piece.escaped &&
+        piece.ch === "#" &&
+        hasWordBefore(list, index) &&
+        rewrite.free(index, index + 1)
+      ) {
+        rewrite.replace(index, index + 1, "\\#");
+      }
+    });
+  }
+  if (context.lineStart && !context.table && !context.heading)
+    pushLineStart(list, rewrite, options);
+  list.forEach((piece, index) => {
+    if (piece.kind === "char" && piece.raw === "&#37;" && rewrite.free(index, index + 1)) {
+      rewrite.replace(index, index + 1, "%");
+    }
+  });
+  return rewrite.text();
+}
+
+/** Escapes what Neon's writer escapes at the start of a line of a block. */
+function pushLineStart(list: readonly Piece[], rewrite: Rewrite, options: CodecOptions): void {
+  const first = charAt(list, 0);
+  if (first === null || first.escaped || !rewrite.free(0, 1)) return;
+  if (first.ch === "=" && options.dialect >= 2 && charAt(list, 1)?.ch === "=") return;
+  let digits = 0;
+  while (
+    charAt(list, digits) !== null &&
+    !charAt(list, digits)!.escaped &&
+    /^[0-9]$/.test(charAt(list, digits)!.ch)
+  ) {
+    digits += 1;
+  }
+  const head = textOf(list, 0, Math.min(list.length, digits + 1));
+  const escaped = escapeLineStart(head);
+  if (escaped === head) return;
+  if (digits > 0) {
+    if (rewrite.free(digits, digits + 1))
+      rewrite.replace(digits, digits + 1, `\\${charAt(list, digits)!.ch}`);
+  } else {
+    rewrite.replace(0, 1, `\\${first.ch}`);
+  }
+}
+
+/** A line of one of Neon's `:::` blocks: only its links change. */
+export function pushLinks(content: string, options: CodecOptions): string {
+  return pieces(content)
+    .map((piece) => (piece.kind === "link" ? pushLink(piece, options) : piece.raw))
+    .join("");
+}

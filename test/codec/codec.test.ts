@@ -1,0 +1,239 @@
+import { describe, expect, it } from "vitest";
+
+import { dialectOf, pull, push, type CodecOptions } from "../../src/codec";
+import { NO_LINKS } from "../../src/codec/types";
+import { fixtureLinks, NOTE_PATH } from "../fixtures/links";
+
+const ROADMAP = "0193a5b2-0000-7000-8000-0000000000b1";
+const DIAGRAM = "/api/v1/files/0193a5b2-0000-7000-8000-0000000000f1";
+
+const d1: CodecOptions = { dialect: 1, index: fixtureLinks, path: NOTE_PATH, lineBreaks: "hard" };
+const d2: CodecOptions = { ...d1, dialect: 2 };
+
+/** A page's markdown as a note, from markdown without block-id lines. */
+const toNote = (markdown: string, options: CodecOptions = d1): string =>
+  pull({ ...options, markdown }).note;
+/** A note as the markdown a push sends. */
+const toNeon = (note: string, options: CodecOptions = d1): string =>
+  push({ ...options, note }).markdown;
+
+/** Both directions: Neon's markdown pulls into the note, and the note pushes back into it. */
+function both(neon: string, note: string, options: CodecOptions = d1): void {
+  expect(toNote(neon, options)).toBe(note);
+  expect(toNeon(note, options)).toBe(neon);
+}
+
+describe("dialects", () => {
+  it("reads a server that reports none as dialect 1, and refuses one it does not know", () => {
+    expect(dialectOf(undefined)).toBe(1);
+    expect(dialectOf(null)).toBe(1);
+    expect(dialectOf(2)).toBe(2);
+    expect(dialectOf(3)).toBeNull();
+  });
+});
+
+describe("page mentions and wikilinks", () => {
+  it("turns a mention of a synced page into a wikilink, and back", () => {
+    both(`See @[Roadmap](page:${ROADMAP}).\n`, "See [[Roadmap]].\n");
+  });
+
+  it("keeps a label other than the page's name as the alias", () => {
+    both(`See @[the plan](page:${ROADMAP}).\n`, "See [[Roadmap|the plan]].\n");
+  });
+
+  it("writes a path where two notes share a name", () => {
+    both("@[Notes](page:0193a5b2-0000-7000-8000-0000000000b4)\n", "[[Neon/Acme/Design/Notes]]\n");
+  });
+
+  it("decodes the label's escapes into the alias and escapes them again", () => {
+    both(`@[a \\*b\\* \\[c\\] d](page:${ROADMAP})\n`, "[[Roadmap|a *b* [c] d]]\n");
+  });
+
+  it("leaves a mention of a page the vault does not hold, or without a label", () => {
+    const unknown = "@[Elsewhere](page:0193a5b2-0000-7000-8000-0000000000cc)\n";
+    expect(toNote(unknown)).toBe(unknown);
+    expect(toNote(`@[](page:${ROADMAP})\n`)).toBe(`@[](page:${ROADMAP})\n`);
+    expect(toNote(unknown, { ...d1, index: NO_LINKS })).toBe(unknown);
+  });
+
+  it("leaves a mention whose label a wikilink cannot hold", () => {
+    for (const label of ["a\\|b", "\\[a\\]", "a\\]\\]b"]) {
+      const mention = `@[${label}](page:${ROADMAP})\n`;
+      expect(toNote(mention)).toBe(mention);
+    }
+  });
+
+  it("leaves people's mentions and links that only look like mentions", () => {
+    const text = "@[Ada](user:0193a5b2-0000-7000-8000-0000000000a1) and \\@[x](user:1)\n";
+    both(text, text);
+  });
+
+  it("escapes a wikilink to a note Neon does not know, and a link to a heading", () => {
+    both(
+      "\\[\\[Journal\\]\\] and \\[\\[Roadmap#Goals\\]\\]\n",
+      "[[Journal]] and [[Roadmap#Goals]]\n",
+    );
+  });
+
+  it("escapes the | of an alias in a table cell", () => {
+    both(
+      `| a |\n| --- |\n| @[R](page:${ROADMAP}) \\| \\[\\[x\\|y\\]\\] |\n`,
+      "| a |\n| --- |\n| [[Roadmap\\|R]] \\| [[x\\|y]] |\n",
+    );
+  });
+
+  it("names the page with the link's name when the wikilink has no alias", () => {
+    expect(toNeon("[[Neon/Acme/General/Roadmap]]\n")).toBe(`@[Roadmap](page:${ROADMAP})\n`);
+  });
+});
+
+describe("embeds", () => {
+  it("keep an embedded page as text in dialect 1", () => {
+    both("!\\[\\[Roadmap\\]\\]\n", "![[Roadmap]]\n");
+  });
+
+  it("send an embedded page with its id in dialect 2, and read it back", () => {
+    both(`![[Roadmap]]{page:${ROADMAP}}\n`, "![[Roadmap]]\n", d2);
+    both(`![[Roadmap|the plan]]{page:${ROADMAP}}\n`, "![[Roadmap|the plan]]\n", d2);
+  });
+
+  it("leave an embed of a page the vault does not hold as Neon wrote it", () => {
+    const embed = "![[Gone]]{page:0193a5b2-0000-7000-8000-0000000000cc}\n";
+    expect(toNote(embed, d2)).toBe(embed);
+  });
+
+  it("turn a lone image the index knows into an embed, and back", () => {
+    both(`![diagram.png](${DIAGRAM})\n`, "![[diagram.png]]\n");
+  });
+
+  it("keep an image inside text, with a caption or another name a markdown image", () => {
+    both(`a ![diagram.png](${DIAGRAM}) b\n`, "a ![diagram.png](diagram.png) b\n");
+    both(`![diagram.png](${DIAGRAM} "A caption")\n`, '![diagram.png](diagram.png "A caption")\n');
+    both(`- ![diagram.png](${DIAGRAM})\n`, "- ![diagram.png](diagram.png)\n");
+  });
+
+  it("turn a link to a file into a wikilink when it says the file's name", () => {
+    both(
+      "[Quarterly report.pdf](/api/v1/files/0193a5b2-0000-7000-8000-0000000000f2)\n",
+      "[[Quarterly report.pdf]]\n",
+    );
+    both(
+      "[the report](/api/v1/files/0193a5b2-0000-7000-8000-0000000000f2)\n",
+      "[the report](Quarterly%20report.pdf)\n",
+    );
+  });
+
+  it("keep a file's link in Neon's ::: blocks as the link the block needs", () => {
+    both(`:::file [diagram.png](${DIAGRAM})\n`, ":::file [diagram.png](diagram.png)\n");
+  });
+
+  it("leave an embed of an unknown file as text", () => {
+    both("!\\[\\[elsewhere.png\\]\\]\n", "![[elsewhere.png]]\n");
+  });
+});
+
+describe("Obsidian syntax Neon holds as text", () => {
+  it("keeps math's backslashes and stars", () => {
+    both("$\\\\frac{a}{b}$ and $a\\*b\\*c$\n", "$\\frac{a}{b}$ and $a*b*c$\n");
+  });
+
+  it("reads math as Obsidian does: not money", () => {
+    for (const text of ["$5 and $10\n", "$ alone\n", "a$b $ c$\n"]) expect(toNote(text)).toBe(text);
+  });
+
+  it("keeps display math on its lines", () => {
+    both("$$\\\n\\\\int x\\\n\\- y\\\n$$\n", "$$\n\\int x\n- y\n$$\n");
+    both("$$\\\n\\\\int x\\\n$$\n", "$$\n\\int x\n$$\n", { ...d1, lineBreaks: "soft" });
+  });
+
+  it("keeps footnotes", () => {
+    both("A claim.\\[^1\\]\n\n\\[^1\\]: The source.\n", "A claim.[^1]\n\n[^1]: The source.\n");
+  });
+
+  it("keeps tags, which Neon escapes where they could be headings", () => {
+    both("\\#tag at the start\n", "#tag at the start\n");
+    both("# Title \\#tag\n", "# Title #tag\n");
+    both("\\# not a tag\n", "\\# not a tag\n");
+  });
+
+  it("keeps block references, also when a newer dialect escapes them", () => {
+    both("A paragraph. ^para-1\n", "A paragraph. ^para-1\n");
+    expect(toNote("A paragraph. \\^para-1\n")).toBe("A paragraph. ^para-1\n");
+  });
+
+  it("keeps callouts and highlights as text in dialect 1", () => {
+    both("> \\[!note\\]- Title\\\n> body\n", "> [!note]- Title\n> body\n");
+    both("\\==highlight== here\n", "==highlight== here\n");
+    both("> \\[!tip\\] Title\\\n> body\n", "> [!tip] Title\n> body\n", {
+      ...d1,
+      lineBreaks: "soft",
+    });
+  });
+
+  it("sends callouts and highlights as they are in dialect 2", () => {
+    both("> [!note] Title\n> body\n", "> [!note] Title\n> body\n", d2);
+    both("==highlight== here\n", "==highlight== here\n", d2);
+  });
+
+  it("keeps text Neon holds that Obsidian would hide as a comment", () => {
+    both("100%% sure\n", "100%&#37; sure\n");
+  });
+
+  it("keeps HTML Obsidian shows, but not text that only looks like a tag", () => {
+    both("\\<kbd>Ctrl\\</kbd> and \\<sup>2\\</sup>\n", "<kbd>Ctrl</kbd> and <sup>2</sup>\n");
+    both("\\<angles> and \\<!-- text -->\n", "\\<angles> and \\<!-- text -->\n");
+    both("<u>under</u>\n", "<u>under</u>\n");
+  });
+
+  it("leaves the escapes of line starts where they matter, and drops them where not", () => {
+    both("\\-x\\\n\\+1\\\n\\=5\\\n1\\.5 million\n", "-x\n+1\n=5\n1.5 million\n");
+    both("a \\+1 \\=5\n", "a \\+1 \\=5\n");
+    both("\\- a\n\\---\n1\\. b\n\\> c\n\\:::d\n", "\\- a\n\\---\n1\\. b\n\\> c\n\\:::d\n", {
+      ...d1,
+      lineBreaks: "soft",
+    });
+  });
+
+  it("changes nothing in code", () => {
+    const code = "```\n[[x]] %%y%% $z$ @[a](page:" + ROADMAP + ")\n```\n\n`[[x]] $y$`\n";
+    both(code, code);
+  });
+});
+
+describe("line breaks", () => {
+  it("send each line ending in a paragraph as a hard break, with Obsidian's default", () => {
+    both("one\\\ntwo\\\nthree\n", "one\ntwo\nthree\n");
+    both("- item\\\n  more\n", "- item\n  more\n");
+    both("> quoted\\\n> more\n", "> quoted\n> more\n");
+  });
+
+  it("leave line endings as spaces with strict line breaks", () => {
+    const soft: CodecOptions = { ...d1, lineBreaks: "soft" };
+    both("one\ntwo\n", "one\ntwo\n", soft);
+    both("one\\\ntwo\n", "one\\\ntwo\n", soft);
+  });
+
+  it("turn two trailing spaces into Neon's hard break", () => {
+    expect(toNeon("one  \ntwo\n")).toBe("one\\\ntwo\n");
+  });
+});
+
+describe("pull and push", () => {
+  it("keep the note's comments and front matter in the vault", () => {
+    const note = "---\ntags: [a]\n---\n# T\n\nText %%mine%% here.\n";
+    const pushed = push({ ...d1, note });
+    expect(pushed.markdown).toBe("# T\n\nText here.\n");
+    expect(pushed.frontmatter).toBe("tags: [a]");
+    expect(pushed.comments.map((comment) => comment.cut)).toEqual([" %%mine%%"]);
+    const pulled = pull({
+      ...d1,
+      markdown: "<!-- block a -->\n# T\n\n<!-- block b -->\nText here, edited.\n",
+      previous: note,
+    });
+    expect(pulled.note).toBe("---\ntags: [a]\n---\n# T\n\nText %%mine%% here, edited.\n");
+  });
+
+  it("send a note's line endings as Neon's", () => {
+    expect(toNeon("a\r\nb\r\n")).toBe("a\\\nb\n");
+  });
+});

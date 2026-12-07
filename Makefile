@@ -48,3 +48,13 @@ fmt-check: ## Fail if a file needs formatting
 .PHONY: test
 test: ## Run the tests
 	$(BUN) run test
+
+## Corpus
+
+.PHONY: sync-corpus
+sync-corpus: ## Copy Neon's own round-trip corpus from a checkout: NEON_REPO, ../neon-teamspace by default, at NEON_REF, dev by default
+	$(BUN) scripts/sync-corpus.ts
+
+.PHONY: corpus
+corpus: ## Write the corpus's expected files with Neon's markdown reader and writer, the command NEON_MARKDOWN runs
+	$(BUN) scripts/corpus-cases.ts

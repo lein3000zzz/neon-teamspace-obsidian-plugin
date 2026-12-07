@@ -1,0 +1,184 @@
+/**
+ * The line-level transforms: each line goes through the inline transforms its kind calls for,
+ * line endings inside a paragraph follow the note's line-break setting, and display math, whose
+ * lines Neon would otherwise join, keeps them. Code, and every line the codec cannot place, is
+ * left exactly as it was. Lines are never added or removed, so line `n` of one side is line `n`
+ * of the other.
+ */
+
+import { escapeLineStart, escapeText } from "./escape";
+import { pullInline, pullLinks, pushInline, pushLinks, type InlineContext } from "./inline";
+import { classify, continues, joinLines, splitLines, type Line } from "./lines";
+import { decode } from "./pieces";
+import type { CodecOptions } from "./types";
+
+/** Whether content ends in a hard line break: an odd number of backslashes. */
+function hardBreak(content: string): boolean {
+  const run = /\\+$/.exec(content);
+  return run !== null && run[0].length % 2 === 1;
+}
+
+function context(line: Line): InlineContext {
+  return {
+    heading: line.kind === "heading",
+    table: line.kind === "table",
+    quote: line.quote > 0,
+    lineStart: line.kind === "text",
+    topLevel: line.prefix === "",
+  };
+}
+
+const QUOTE_PREFIX = /^(?:[ \t]{0,3}>[ \t]?)*[ \t]*/;
+const CALLOUT = /^\[![\p{L}\p{N}_-]+\][+-]?(?:[ \t]|$)/u;
+
+function calloutHeader(line: Line | undefined): boolean {
+  return line !== undefined && line.kind === "text" && line.quote > 0 && CALLOUT.test(line.content);
+}
+
+const TOGGLE = /^:::toggle /;
+const TOGGLE_HEADING = /^#{1,6}(?: |$)/;
+
+/**
+ * One of Neon's `:::` lines. A toggle's title is inline text like a paragraph's, or a heading's
+ * for a toggleable heading; the other blocks take one link, whose form they need.
+ */
+function extension(
+  content: string,
+  options: CodecOptions,
+  inline: (content: string, context: InlineContext, options: CodecOptions) => string,
+  links: (content: string, options: CodecOptions) => string,
+): string {
+  if (!TOGGLE.test(content)) return links(content, options);
+  const title = content.slice(":::toggle ".length);
+  const hashes = TOGGLE_HEADING.exec(title)?.[0] ?? "";
+  const context: InlineContext = {
+    heading: hashes !== "",
+    table: false,
+    quote: false,
+    lineStart: hashes === "",
+    topLevel: false,
+  };
+  return `:::toggle ${hashes}${inline(title.slice(hashes.length), context, options)}`;
+}
+
+/** Neon's markdown, without block-id lines, as a note's body. */
+export function pullBody(body: string, options: CodecOptions): string {
+  const { lines, final } = splitLines(body);
+  const placed = classify(lines, false);
+  const out = [...lines];
+  const done = new Set<number>();
+  // Display math, which a push sent as lines ending in hard breaks: `$$\`, …, `$$`.
+  for (let start = 0; start < placed.length; start += 1) {
+    const line = placed[start]!;
+    if (line.kind !== "text" || !hardBreak(line.content)) continue;
+    if (decode(line.content.slice(0, -1)).trim() !== "$$") continue;
+    let end = -1;
+    for (let at = start + 1; at < placed.length && continues(placed[at - 1], placed[at]); at += 1) {
+      const content = placed[at]!.content;
+      if (hardBreak(content)) continue;
+      if (decode(content).trimEnd().endsWith("$$")) end = at;
+      break;
+    }
+    if (end < 0) continue;
+    for (let at = start; at <= end; at += 1) {
+      const content = placed[at]!.content;
+      out[at] = placed[at]!.prefix + decode(at < end ? content.slice(0, -1) : content);
+      done.add(at);
+    }
+    start = end;
+  }
+  placed.forEach((line, index) => {
+    if (done.has(index)) return;
+    switch (line.kind) {
+      case "text":
+      case "heading":
+      case "table": {
+        let content = pullInline(line.content, context(line), options);
+        // A push ends a callout's first line in a hard break for dialect 1, whatever the setting.
+        const header = options.dialect === 1 && line.quote > 0 && CALLOUT.test(content);
+        if (
+          line.kind === "text" &&
+          (options.lineBreaks === "hard" || header) &&
+          continues(line, placed[index + 1]) &&
+          hardBreak(content)
+        ) {
+          content = content.slice(0, -1);
+        }
+        out[index] = line.prefix + content + line.suffix;
+        break;
+      }
+      case "extension":
+        out[index] = line.prefix + extension(line.content, options, pullInline, pullLinks);
+        break;
+      default:
+        break;
+    }
+  });
+  return joinLines(out, final);
+}
+
+/** The lines of display math in a note: `$$` alone or opening a line, to the line ending in `$$`. */
+function mathBlocks(lines: readonly string[], placed: readonly Line[]): Set<number> {
+  const found = new Set<number>();
+  for (let start = 0; start < lines.length; start += 1) {
+    if (placed[start]!.kind !== "text") continue;
+    const opening = lines[start]!.replace(QUOTE_PREFIX, "").trim();
+    if (!opening.startsWith("$$") || opening.slice(2).includes("$$")) continue;
+    let end = -1;
+    for (let at = start + 1; at < lines.length; at += 1) {
+      const rest = lines[at]!.replace(QUOTE_PREFIX, "");
+      if (rest.trim() === "" || placed[at]!.quote !== placed[start]!.quote) break;
+      if (rest.trimEnd().endsWith("$$")) {
+        end = at;
+        break;
+      }
+    }
+    if (end < 0) continue;
+    for (let at = start; at <= end; at += 1) found.add(at);
+    start = end;
+  }
+  return found;
+}
+
+/** A note's body, without its comments and front matter, as Neon's markdown. */
+export function pushBody(body: string, options: CodecOptions): string {
+  const { lines, final } = splitLines(body);
+  const placed = classify(lines, true);
+  const out = [...lines];
+  const math = mathBlocks(lines, placed);
+  placed.forEach((line, index) => {
+    if (math.has(index)) {
+      // Math is text to Neon: every character escaped, each line its own, kept by a hard break.
+      const text = lines[index]!;
+      const prefix = /^(?:[ \t]{0,3}>[ \t]?)*[ \t]*/.exec(text)![0];
+      const escaped = escapeLineStart(escapeText(text.slice(prefix.length).trimEnd()));
+      out[index] = prefix + escaped + (math.has(index + 1) ? "\\" : "");
+      return;
+    }
+    switch (line.kind) {
+      case "text":
+      case "heading":
+      case "table": {
+        let content = pushInline(line.content, context(line), options);
+        const next = placed[index + 1];
+        const header = calloutHeader(line);
+        const breaks =
+          line.kind === "text" &&
+          continues(line, next) &&
+          !math.has(index + 1) &&
+          (options.dialect === 1
+            ? options.lineBreaks === "hard" || header
+            : options.lineBreaks === "hard" && !header);
+        if (breaks && !hardBreak(content)) content = `${content.replace(/[ \t]+$/, "")}\\`;
+        out[index] = line.prefix + content + line.suffix;
+        break;
+      }
+      case "extension":
+        out[index] = line.prefix + extension(line.content, options, pushInline, pushLinks);
+        break;
+      default:
+        break;
+    }
+  });
+  return joinLines(out, final);
+}

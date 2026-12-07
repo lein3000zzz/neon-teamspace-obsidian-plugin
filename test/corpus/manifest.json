@@ -1,0 +1,82 @@
+{
+  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md), what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer.",
+  "dialect": 1,
+  "notePath": "Neon/Acme/General/Note.md",
+  "cases": [
+    {
+      "name": "paragraphs",
+      "about": "Paragraphs, line breaks and styles.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "wikilinks",
+      "about": "Wikilinks to synced pages become mentions; others, and those with a heading or block, stay wikilinks.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "escaping",
+      "about": "Characters markdown or Obsidian give meaning, as text.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "math",
+      "about": "Inline and display math, which Neon holds as text.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "references",
+      "about": "Footnotes, tags, block references and Dataview fields, which Neon holds as text.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "callouts",
+      "about": "Callouts and highlights, which dialect 1 holds as text.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "comments",
+      "about": "%% and HTML comments, which never leave the vault.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "code",
+      "about": "Code, where nothing is a link, a comment or math.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "lists-and-quotes",
+      "about": "Nested lists, tasks and quotes.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "attachments",
+      "about": "Embedded images and links to files the index knows.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "tables",
+      "about": "Tables, with pipes escaped in their cells.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "frontmatter",
+      "about": "A page note's own front matter, which stays in the vault.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "strict-breaks",
+      "about": "Obsidian's strict line breaks: line endings in a paragraph are spaces.",
+      "lineBreaks": "soft"
+    },
+    {
+      "name": "neon-authored",
+      "about": "Markdown as Neon writes what people type there: mentions, files and text that looks like Obsidian syntax.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "neon-extensions",
+      "about": "Neon's ::: blocks and an empty paragraph.",
+      "lineBreaks": "hard"
+    }
+  ]
+}
