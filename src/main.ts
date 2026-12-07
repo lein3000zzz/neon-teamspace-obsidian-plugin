@@ -10,7 +10,6 @@ import { NeonSettingTab } from "./settings-tab";
 import { Connection } from "./connection";
 import type { SignInMethod } from "./settings";
 import { PluginStore } from "./store";
-import { isEmptyFolder } from "./sync/vault";
 
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
@@ -107,23 +106,39 @@ export default class NeonTeamspacePlugin extends Plugin {
     this.store.setCredentials({ ...this.store.credentials, apiToken: token });
   }
 
-  /**
-   * Makes this the device that syncs, or stops it. The first time, the folder must be empty, so
-   * Neon's pages never mix with notes it does not know.
-   */
-  async setDeviceSyncs(syncs: boolean): Promise<void> {
-    const settings = this.store.settings;
-    if (syncs && settings.connectedFolder !== settings.rootFolder) {
-      if (!(await isEmptyFolder(new ObsidianVault(this.app), settings.rootFolder))) {
-        new Notice(
-          `The folder ${settings.rootFolder} is not empty. Choose an empty or new folder for Neon.`,
-        );
-        return;
-      }
-      settings.connectedFolder = settings.rootFolder;
-      await this.saveSettings();
-    }
+  /** Makes this the device that syncs, or stops it. */
+  setDeviceSyncs(syncs: boolean): void {
     this.store.setDeviceSyncs(syncs);
+  }
+
+  /** Chooses the root folder; what is wrong with the choice, or null. */
+  setRootFolder(folder: string): Promise<string | null> {
+    return this.store.setRootFolder(folder, new ObsidianVault(this.app));
+  }
+
+  /**
+   * Connects the vault to its root folder, which must be empty the first time; says so when it
+   * is not.
+   */
+  private async claimRootFolder(): Promise<boolean> {
+    if (await this.store.claimRootFolder(new ObsidianVault(this.app))) return true;
+    new Notice(
+      `The folder ${this.store.settings.rootFolder} is not empty. Choose an empty or new folder for Neon.`,
+    );
+    return false;
+  }
+
+  /**
+   * What a sync starts from: a client of the server, once this device syncs, is connected and
+   * has its root folder; null otherwise, with a notice of what is missing.
+   */
+  async syncClient(): Promise<NeonClient | null> {
+    const client = this.client();
+    if (client === null) {
+      new Notice("Connect this device to Neon first.");
+      return null;
+    }
+    return (await this.claimRootFolder()) ? client : null;
   }
 
   private async redirect(): Promise<Redirect> {
@@ -146,6 +161,7 @@ export default class NeonTeamspacePlugin extends Plugin {
       new Notice("Enter your Neon server's address first.");
       return;
     }
+    if (!(await this.claimRootFolder())) return;
     try {
       // A sign-in started again replaces the one before, whose loopback server stops.
       this.pending?.close();

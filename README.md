@@ -15,9 +15,10 @@ Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-te
 ## Setting up
 
 1. Open **Settings → Neon Teamspace** and enter your server's address.
-2. Turn on **This device syncs with Neon**. If another tool, such as Obsidian Sync or iCloud, already syncs this vault between your devices, turn it on for one device only.
-3. Choose **Connect**. Neon's consent page opens in your browser. Tick the workspaces the vault may read and write, and allow. You can sign in with an API token instead, made under **Account → API tokens** in Neon.
-4. Choose the workspaces to sync, and the folder they go in, which must be empty the first time.
+2. Choose the folder Neon's workspaces go in, `Neon` unless you change it. It must be empty, or new, when you first connect.
+3. Turn on **This device syncs with Neon**. If another tool, such as Obsidian Sync or iCloud, already syncs this vault between your devices, turn it on for one device only.
+4. Choose **Connect**. Neon's consent page opens in your browser. Tick the workspaces the vault may read and write, and allow. You can sign in with an API token instead, made under **Account → API tokens** in Neon.
+5. Choose the workspaces to sync.
 
 On Linux, where an `obsidian://` link may open a second Obsidian, set **Come back from the browser through** to the loopback address.
 

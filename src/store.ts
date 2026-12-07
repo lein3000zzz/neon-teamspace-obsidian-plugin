@@ -6,6 +6,7 @@
  */
 
 import type { OAuthState, OAuthStore } from "./auth/oauth";
+import { isEmptyFolder, type VaultAdapter } from "./sync/vault";
 import {
   NO_CREDENTIALS,
   holdsCredentials,
@@ -84,6 +85,37 @@ export class PluginStore {
     this.settings.serverUrl = url;
     this.settings.workspaces = [];
     await this.save();
+  }
+
+  /**
+   * Connects the vault to its root folder, before it first signs in or syncs: the folder must
+   * be empty, or new, so Neon's pages never mix with notes Neon does not know. False when it is
+   * not. A folder connected stays so.
+   */
+  async claimRootFolder(vault: VaultAdapter): Promise<boolean> {
+    const settings = this.settings;
+    if (settings.connectedFolder === settings.rootFolder) return true;
+    if (!(await isEmptyFolder(vault, settings.rootFolder))) return false;
+    settings.connectedFolder = settings.rootFolder;
+    await this.save();
+    return true;
+  }
+
+  /**
+   * Chooses the root folder: any while none is connected, and another than the connected one
+   * only while that one is still empty, which then is connected no more. What is wrong, or null.
+   */
+  async setRootFolder(folder: string, vault: VaultAdapter): Promise<string | null> {
+    const settings = this.settings;
+    if (settings.connectedFolder !== null && settings.connectedFolder !== folder) {
+      if (!(await isEmptyFolder(vault, settings.connectedFolder))) {
+        return "This vault syncs into another folder already.";
+      }
+      settings.connectedFolder = null;
+    }
+    settings.rootFolder = folder;
+    await this.save();
+    return null;
   }
 
   /** The OAuth connection, as the OAuth client reads and saves it: this device's alone. */

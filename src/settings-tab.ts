@@ -51,19 +51,45 @@ export class NeonSettingTab extends PluginSettingTab {
         }),
     );
 
+    new Setting(containerEl).setName("Folders").setHeading();
+    const rootHelp =
+      "The folder Neon's workspaces go in. It must be empty, or new, when this vault first connects.";
+    const root = new Setting(containerEl).setName("Folder").setDesc(rootHelp);
+    root.addText((text) =>
+      text.setValue(settings.rootFolder).onChange(async (value) => {
+        const invalid = checkFolderPath(value, this.app.vault.configDir);
+        const message =
+          invalid ?? (await plugin.setRootFolder(value.trim().replace(/^\/+|\/+$/g, "")));
+        problem(root, message, rootHelp);
+      }),
+    );
+    const attachmentsHelp = "The folder in each workspace that holds its files.";
+    const attachments = new Setting(containerEl)
+      .setName("Attachments folder")
+      .setDesc(attachmentsHelp);
+    attachments.addText((text) =>
+      text.setValue(settings.attachmentsFolder).onChange(async (value) => {
+        const message = checkFolderName(value);
+        problem(attachments, message, attachmentsHelp);
+        if (message !== null) return;
+        settings.attachmentsFolder = value.trim();
+        await plugin.saveSettings();
+      }),
+    );
+
+    new Setting(containerEl).setName("Sign-in").setHeading();
     const deviceHelp =
       "Turn this on for one device only when another tool, such as Obsidian Sync or iCloud, already syncs this vault.";
     new Setting(containerEl)
       .setName("This device syncs with Neon")
       .setDesc(deviceHelp)
       .addToggle((toggle) =>
-        toggle.setValue(plugin.store.device.syncs).onChange(async (value) => {
-          await plugin.setDeviceSyncs(value);
+        toggle.setValue(plugin.store.device.syncs).onChange((value) => {
+          plugin.setDeviceSyncs(value);
           this.display();
         }),
       );
 
-    new Setting(containerEl).setName("Sign-in").setHeading();
     new Setting(containerEl)
       .setName("Sign in with")
       .setDesc(
@@ -144,37 +170,6 @@ export class NeonSettingTab extends PluginSettingTab {
     new Setting(containerEl).setName("Workspaces").setHeading();
     const list = containerEl.createDiv();
     void this.workspaces(list);
-
-    new Setting(containerEl).setName("Folders").setHeading();
-    const rootHelp =
-      "The folder Neon's workspaces go in. It must be empty when this vault first connects.";
-    const root = new Setting(containerEl).setName("Folder").setDesc(rootHelp);
-    root.addText((text) =>
-      text.setValue(settings.rootFolder).onChange(async (value) => {
-        const message =
-          checkFolderPath(value, this.app.vault.configDir) ??
-          (settings.connectedFolder !== null && value.trim() !== settings.connectedFolder
-            ? "This vault syncs into another folder already."
-            : null);
-        problem(root, message, rootHelp);
-        if (message !== null) return;
-        settings.rootFolder = value.trim().replace(/^\/+|\/+$/g, "");
-        await plugin.saveSettings();
-      }),
-    );
-    const attachmentsHelp = "The folder in each workspace that holds its files.";
-    const attachments = new Setting(containerEl)
-      .setName("Attachments folder")
-      .setDesc(attachmentsHelp);
-    attachments.addText((text) =>
-      text.setValue(settings.attachmentsFolder).onChange(async (value) => {
-        const message = checkFolderName(value);
-        problem(attachments, message, attachmentsHelp);
-        if (message !== null) return;
-        settings.attachmentsFolder = value.trim();
-        await plugin.saveSettings();
-      }),
-    );
   }
 
   /** The workspaces the connection reaches, each with a toggle. */

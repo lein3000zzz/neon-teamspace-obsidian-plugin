@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { OAuthState } from "../src/auth/oauth";
 import { CREDENTIALS_KEY, DEVICE_KEY, PluginStore } from "../src/store";
 import { deviceStorage, type SharedData } from "./fixtures/storage";
+import { MemoryVault } from "./fixtures/vault";
 
 const connection = (refreshToken: string): OAuthState => ({
   server: "https://neon.example.com",
@@ -98,5 +99,42 @@ describe("PluginStore", () => {
     };
     const { store: phone } = await device(shared, "phone");
     expect(phone.credentials).toEqual({ oauth: null, apiToken: "" });
+  });
+});
+
+describe("the root folder", () => {
+  it("can still be chosen after syncing is turned on, until it is connected", async () => {
+    const { store } = await device({ data: null }, "laptop");
+    const vault = new MemoryVault();
+    store.setDeviceSyncs(true);
+    expect(await store.setRootFolder("Team", vault)).toBeNull();
+    expect(store.settings.rootFolder).toBe("Team");
+    expect(store.settings.connectedFolder).toBeNull();
+  });
+
+  it("is connected only when it is empty, or new, and then stays", async () => {
+    const { store } = await device({ data: null }, "laptop");
+    const vault = new MemoryVault();
+    await vault.write("Neon/Mine.md", "My own note.\n");
+    expect(await store.claimRootFolder(vault)).toBe(false);
+    expect(store.settings.connectedFolder).toBeNull();
+    expect(await store.setRootFolder("Team", vault)).toBeNull();
+    expect(await store.claimRootFolder(vault)).toBe(true);
+    expect(store.settings.connectedFolder).toBe("Team");
+    await vault.write("Team/Page.md", "From Neon.\n");
+    expect(await store.claimRootFolder(vault)).toBe(true);
+  });
+
+  it("moves while the connected folder is still empty, and not once it holds pages", async () => {
+    const { store } = await device({ data: null }, "laptop");
+    const vault = new MemoryVault();
+    expect(await store.claimRootFolder(vault)).toBe(true);
+    expect(await store.setRootFolder("Team", vault)).toBeNull();
+    expect(store.settings.connectedFolder).toBeNull();
+    expect(await store.claimRootFolder(vault)).toBe(true);
+    await vault.write("Team/Page.md", "From Neon.\n");
+    expect(await store.setRootFolder("Other", vault)).toMatch(/another folder/);
+    expect(store.settings.rootFolder).toBe("Team");
+    expect(await store.setRootFolder("Team", vault)).toBeNull();
   });
 });
