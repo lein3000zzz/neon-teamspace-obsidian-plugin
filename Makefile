@@ -62,5 +62,5 @@ sync-corpus: ## Copy Neon's own round-trip corpus from a checkout: NEON_REPO, ..
 	$(BUN) scripts/sync-corpus.ts
 
 .PHONY: corpus
-corpus: ## Write the corpus's expected files with Neon's markdown reader and writer, the command NEON_MARKDOWN runs
+corpus: ## Write the corpus's expected files with Neon's markdown, the commands NEON_MARKDOWN_1 and NEON_MARKDOWN_2 run
 	$(BUN) scripts/corpus-cases.ts

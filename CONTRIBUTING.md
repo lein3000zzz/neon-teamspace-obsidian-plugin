@@ -34,13 +34,13 @@ Everything outside `src/obsidian`, `src/settings-tab.ts`, `src/main.ts` and `src
 
 ## The corpus
 
-`test/corpus` holds notes, what the codec sends for them, the markdown Neon gives back, and the notes pulled from it. For each case the tests check that pulling gives the note, and that pushing the pulled note gives Neon's markdown back exactly. To change a case or add one, edit its `note.md` or `source.md`, list it in `manifest.json`, and write the rest with Neon's own markdown reader and writer:
+`test/corpus` holds notes, and for each of Neon's markdown dialects, in `d1` and `d2`, what the codec sends for them, the markdown Neon gives back, and the notes pulled from it. For each case the tests check that pulling gives the note, and that pushing the pulled note gives Neon's markdown back exactly. To change a case or add one, edit its `note.md` or `source.md`, list it in `manifest.json`, and write the rest with Neon's own markdown reader and writer:
 
 ```sh
-NEON_MARKDOWN="<command>" make corpus
+NEON_MARKDOWN_1="<command>" NEON_MARKDOWN_2="<command>" make corpus
 ```
 
-The command reads markdown on standard input and prints what Neon makes of it, with block ids, as `scripts/corpus-cases.ts` describes. Neon Teamspace keeps a corpus of its own. `make sync-corpus` copies it into `test/corpus/upstream`, and the tests then check every file in it the same way.
+Each command reads markdown on standard input and prints what a server of that dialect makes of it, with block ids, as `scripts/corpus-cases.ts` describes. Neon Teamspace keeps a corpus of its own. `make sync-corpus` copies it into `test/corpus/upstream`, and the tests then check every file its manifest lists the same way.
 
 ## Conventions
 
