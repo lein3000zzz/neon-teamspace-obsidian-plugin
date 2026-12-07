@@ -12,11 +12,25 @@ export class NeonSettingTab extends PluginSettingTab {
     super(app, plugin);
   }
 
+  /** Whether the tab is open, to draw it again when the settings change on disk. */
+  private shown = false;
+
+  /** Draws the tab again if it is open. */
+  refresh(): void {
+    if (this.shown) this.display();
+  }
+
+  override hide(): void {
+    this.shown = false;
+    super.hide();
+  }
+
   display(): void {
+    this.shown = true;
     const { containerEl } = this;
     containerEl.empty();
     const plugin = this.plugin;
-    const settings = plugin.settings;
+    const settings = plugin.store.settings;
 
     const problem = (setting: Setting, message: string | null, description: string): void => {
       setting.setDesc(message ?? description);
@@ -43,7 +57,7 @@ export class NeonSettingTab extends PluginSettingTab {
       .setName("This device syncs with Neon")
       .setDesc(deviceHelp)
       .addToggle((toggle) =>
-        toggle.setValue(plugin.device.syncs).onChange(async (value) => {
+        toggle.setValue(plugin.store.device.syncs).onChange(async (value) => {
           await plugin.setDeviceSyncs(value);
           this.display();
         }),
@@ -80,7 +94,7 @@ export class NeonSettingTab extends PluginSettingTab {
         button
           .setButtonText(connected ? "Change access" : "Connect")
           .setCta()
-          .setDisabled(!plugin.device.syncs || settings.serverUrl === "")
+          .setDisabled(!plugin.store.device.syncs || settings.serverUrl === "")
           .onClick(async () => {
             await plugin.connect();
             this.display();
@@ -114,15 +128,16 @@ export class NeonSettingTab extends PluginSettingTab {
     } else {
       new Setting(containerEl)
         .setName("API token")
-        .setDesc("A token with read and write, for the whole server or for one workspace.")
+        .setDesc(
+          "A token with read and write, for the whole server or for one workspace. It stays on this device.",
+        )
         .addText((text) => {
           text.inputEl.type = "password";
           text
             .setPlaceholder("nw_…")
-            .setValue(settings.apiToken)
-            .onChange(async (value) => {
-              settings.apiToken = value.trim();
-              await plugin.saveSettings();
+            .setValue(plugin.store.credentials.apiToken)
+            .onChange((value) => {
+              plugin.setApiToken(value.trim());
             });
         });
     }
@@ -169,7 +184,7 @@ export class NeonSettingTab extends PluginSettingTab {
     const client = plugin.client();
     if (client === null) {
       list.createEl("p", {
-        text: plugin.device.syncs
+        text: plugin.store.device.syncs
           ? "Connect to Neon to see the workspaces."
           : "Turn on syncing for this device to connect.",
         cls: "setting-item-description",
@@ -189,12 +204,12 @@ export class NeonSettingTab extends PluginSettingTab {
       for (const workspace of workspaces) {
         new Setting(list).setName(workspace.name).addToggle((toggle) =>
           toggle
-            .setValue(plugin.settings.workspaces.includes(workspace.id))
+            .setValue(plugin.store.settings.workspaces.includes(workspace.id))
             .onChange(async (value) => {
-              const chosen = new Set(plugin.settings.workspaces);
+              const chosen = new Set(plugin.store.settings.workspaces);
               if (value) chosen.add(workspace.id);
               else chosen.delete(workspace.id);
-              plugin.settings.workspaces = [...chosen];
+              plugin.store.settings.workspaces = [...chosen];
               await plugin.saveSettings();
             }),
         );

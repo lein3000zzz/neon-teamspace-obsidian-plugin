@@ -10,14 +10,14 @@ export type SignInMethod = "oauth" | "token";
 /** How the browser comes back after the consent page: Obsidian's URI, or a loopback address. */
 export type ReturnRoute = "uri" | "loopback";
 
+/**
+ * The settings every device of the vault shares, as `data.json` keeps them. What a device signs
+ * in with is not among them: see `DeviceCredentials`.
+ */
 export interface NeonSettings {
   /** The server's address, such as `https://neon.example.com`. */
   serverUrl: string;
   signIn: SignInMethod;
-  /** The OAuth client and tokens, for `oauth`. */
-  oauth: SavedOAuth | null;
-  /** The API token pasted in, for `token`. */
-  apiToken: string;
   returnRoute: ReturnRoute;
   /** The ids of the workspaces to sync. */
   workspaces: string[];
@@ -27,15 +27,6 @@ export interface NeonSettings {
   attachmentsFolder: string;
   /** The root folder this vault was connected with, once it was checked empty. */
   connectedFolder: string | null;
-}
-
-/**
- * The OAuth connection as `data.json` keeps it, with the device it was made on. `data.json`
- * travels with the vault to other devices, and a refresh token works once: a connection is
- * used only on the device that made it, so two devices never spend the same token.
- */
-export interface SavedOAuth extends OAuthState {
-  device: string;
 }
 
 /**
@@ -61,8 +52,6 @@ export function loadDevice(value: unknown, newId: () => string): DeviceState {
 export const DEFAULT_SETTINGS: NeonSettings = {
   serverUrl: "",
   signIn: "oauth",
-  oauth: null,
-  apiToken: "",
   returnRoute: "uri",
   workspaces: [],
   rootFolder: "Neon",
@@ -74,10 +63,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
-function oauthState(value: unknown): SavedOAuth | null {
-  if (!isRecord(value) || typeof value.server !== "string" || typeof value.device !== "string") {
-    return null;
-  }
+/**
+ * What this device signs in with. It is kept in Obsidian's local storage for the vault, on this
+ * device alone, never in `data.json`: a sync tool carries `data.json` to the vault's other
+ * devices, and a refresh token works once, so a copy used there, or written back from there,
+ * would make Neon revoke the connection. Each device that syncs connects on its own.
+ */
+export interface DeviceCredentials {
+  /** The OAuth client and tokens, for `oauth`. */
+  oauth: OAuthState | null;
+  /** The API token pasted in, for `token`. */
+  apiToken: string;
+}
+
+export const NO_CREDENTIALS: DeviceCredentials = { oauth: null, apiToken: "" };
+
+function oauthState(value: unknown): OAuthState | null {
+  if (!isRecord(value) || typeof value.server !== "string") return null;
   const tokens = value.tokens;
   const valid =
     isRecord(tokens) &&
@@ -87,7 +89,6 @@ function oauthState(value: unknown): SavedOAuth | null {
     typeof tokens.scope === "string";
   return {
     server: value.server,
-    device: value.device,
     clientId: typeof value.clientId === "string" ? value.clientId : null,
     tokens: valid
       ? {
@@ -100,6 +101,33 @@ function oauthState(value: unknown): SavedOAuth | null {
   };
 }
 
+/** This device's credentials from local storage: anything missing or of the wrong type is none. */
+export function loadCredentials(value: unknown): DeviceCredentials {
+  const saved = isRecord(value) ? value : {};
+  return {
+    oauth: oauthState(saved.oauth),
+    apiToken: typeof saved.apiToken === "string" ? saved.apiToken : "",
+  };
+}
+
+/**
+ * The credentials an earlier version kept in `data.json` that this device takes over: the
+ * OAuth connection it made, which names its id, and a pasted API token if it syncs.
+ */
+export function legacyCredentials(data: unknown, device: DeviceState): DeviceCredentials {
+  const saved = isRecord(data) ? data : {};
+  const oauth = isRecord(saved.oauth) && saved.oauth.device === device.id ? saved.oauth : null;
+  return {
+    oauth: oauthState(oauth),
+    apiToken: device.syncs && typeof saved.apiToken === "string" ? saved.apiToken : "",
+  };
+}
+
+/** Whether what `loadData` gave still holds credentials, which a save of the settings drops. */
+export function holdsCredentials(data: unknown): boolean {
+  return isRecord(data) && ("oauth" in data || "apiToken" in data);
+}
+
 /** The settings from what `loadData` gave: anything missing or of the wrong type is the default. */
 export function loadSettings(data: unknown): NeonSettings {
   const saved = isRecord(data) ? data : {};
@@ -110,8 +138,6 @@ export function loadSettings(data: unknown): NeonSettings {
   return {
     serverUrl: text("serverUrl", DEFAULT_SETTINGS.serverUrl),
     signIn: saved.signIn === "token" ? "token" : "oauth",
-    oauth: oauthState(saved.oauth),
-    apiToken: text("apiToken", DEFAULT_SETTINGS.apiToken),
     returnRoute: saved.returnRoute === "loopback" ? "loopback" : "uri",
     workspaces: Array.isArray(saved.workspaces)
       ? saved.workspaces.filter((id): id is string => typeof id === "string")

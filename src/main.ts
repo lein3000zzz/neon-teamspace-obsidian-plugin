@@ -2,22 +2,14 @@ import { Notice, Platform, Plugin } from "obsidian";
 
 import { NeonClient, staticToken, type Credentials } from "./api/client";
 import { obsidianHttp } from "./api/request-url";
-import { OAuthClient, signIn, type OAuthState, type OAuthStore, type Redirect } from "./auth/oauth";
+import { OAuthClient, signIn, type Redirect } from "./auth/oauth";
 import { randomToken } from "./auth/pkce";
 import { ProtocolCallbacks, loopbackRedirect, type HttpServerModule } from "./auth/redirect";
 import { ObsidianVault } from "./obsidian/vault";
 import { NeonSettingTab } from "./settings-tab";
-import {
-  checkServerUrl,
-  loadDevice,
-  loadSettings,
-  type DeviceState,
-  type NeonSettings,
-} from "./settings";
+import { checkServerUrl } from "./settings";
+import { PluginStore } from "./store";
 import { isEmptyFolder } from "./sync/vault";
-
-/** The key of this device's state in the vault's local storage. */
-const DEVICE_KEY = "neon-teamspace-device";
 
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
@@ -29,16 +21,22 @@ const timers = {
 
 /** Neon Teamspace for Obsidian. */
 export default class NeonTeamspacePlugin extends Plugin {
-  declare settings: NeonSettings;
-  device!: DeviceState;
+  readonly store = new PluginStore(
+    {
+      loadData: () => this.loadData() as Promise<unknown>,
+      saveData: (data) => this.saveData(data),
+      loadLocal: (key) => this.app.loadLocalStorage(key) as unknown,
+      saveLocal: (key, value) => this.app.saveLocalStorage(key, value),
+    },
+    () => randomToken(16),
+  );
+  private tab: NeonSettingTab | null = null;
   private readonly callbacks = new ProtocolCallbacks(timers);
   /** The redirect a sign-in waits on, closed if the plugin unloads first. */
   private pending: Redirect | null = null;
 
   override async onload(): Promise<void> {
-    this.settings = loadSettings(await this.loadData());
-    this.device = loadDevice(this.app.loadLocalStorage(DEVICE_KEY), () => randomToken(16));
-    this.app.saveLocalStorage(DEVICE_KEY, this.device);
+    await this.store.load();
 
     // Obsidian names the action after what follows `obsidian://`; both readings of
     // `obsidian://neon-teamspace/auth` reach the same handler, which answers only a sign-in
@@ -53,7 +51,8 @@ export default class NeonTeamspacePlugin extends Plugin {
       });
     }
 
-    this.addSettingTab(new NeonSettingTab(this.app, this));
+    this.tab = new NeonSettingTab(this.app, this);
+    this.addSettingTab(this.tab);
     this.addCommand({
       id: "connect",
       name: "Connect to Neon",
@@ -69,47 +68,45 @@ export default class NeonTeamspacePlugin extends Plugin {
     this.pending = null;
   }
 
-  async saveSettings(): Promise<void> {
-    await this.saveData(this.settings);
+  /** Another device changed the shared settings, through a sync tool: read them again. */
+  override async onExternalSettingsChange(): Promise<void> {
+    await this.store.reload();
+    this.tab?.refresh();
   }
 
-  /** The OAuth client for the server, with the tokens this device made, or null without a server. */
+  async saveSettings(): Promise<void> {
+    await this.store.save();
+  }
+
+  /** The OAuth client for the server, with this device's tokens, or null without a server. */
   private oauth(): OAuthClient | null {
-    if (checkServerUrl(this.settings.serverUrl) !== null) return null;
-    const store: OAuthStore = {
-      load: () => {
-        const saved = this.settings.oauth;
-        return saved !== null && saved.device === this.device.id ? saved : null;
-      },
-      save: async (state: OAuthState) => {
-        this.settings.oauth = { ...state, device: this.device.id };
-        await this.saveSettings();
-      },
-    };
-    return new OAuthClient(this.settings.serverUrl, obsidianHttp, store);
+    const server = this.store.settings.serverUrl;
+    if (checkServerUrl(server) !== null) return null;
+    return new OAuthClient(server, obsidianHttp, this.store.oauth);
   }
 
   /** Whether this device holds a connection to the server. */
   connected(): boolean {
-    if (this.settings.signIn === "token") return this.settings.apiToken !== "";
+    if (this.store.settings.signIn === "token") return this.store.credentials.apiToken !== "";
     return this.oauth()?.signedIn ?? false;
   }
 
   /** A client of the server, or null when this device does not sync or is not connected. */
   client(): NeonClient | null {
-    if (!this.device.syncs || !this.connected()) return null;
-    const credentials: Credentials | null =
-      this.settings.signIn === "token" ? staticToken(this.settings.apiToken) : this.oauth();
-    return credentials === null
-      ? null
-      : new NeonClient(this.settings.serverUrl, obsidianHttp, credentials);
+    const { settings, credentials, device } = this.store;
+    if (!device.syncs || !this.connected()) return null;
+    const signIn: Credentials | null =
+      settings.signIn === "token" ? staticToken(credentials.apiToken) : this.oauth();
+    return signIn === null ? null : new NeonClient(settings.serverUrl, obsidianHttp, signIn);
   }
 
   async setServer(url: string): Promise<void> {
-    if (url === this.settings.serverUrl) return;
-    this.settings.serverUrl = url;
-    this.settings.workspaces = [];
-    await this.saveSettings();
+    await this.store.setServer(url);
+  }
+
+  /** Keeps the API token pasted on this device, for this device alone. */
+  setApiToken(token: string): void {
+    this.store.setCredentials({ ...this.store.credentials, apiToken: token });
   }
 
   /**
@@ -117,22 +114,22 @@ export default class NeonTeamspacePlugin extends Plugin {
    * Neon's pages never mix with notes it does not know.
    */
   async setDeviceSyncs(syncs: boolean): Promise<void> {
-    if (syncs && this.settings.connectedFolder !== this.settings.rootFolder) {
-      if (!(await isEmptyFolder(new ObsidianVault(this.app), this.settings.rootFolder))) {
+    const settings = this.store.settings;
+    if (syncs && settings.connectedFolder !== settings.rootFolder) {
+      if (!(await isEmptyFolder(new ObsidianVault(this.app), settings.rootFolder))) {
         new Notice(
-          `The folder ${this.settings.rootFolder} is not empty. Choose an empty or new folder for Neon.`,
+          `The folder ${settings.rootFolder} is not empty. Choose an empty or new folder for Neon.`,
         );
         return;
       }
-      this.settings.connectedFolder = this.settings.rootFolder;
+      settings.connectedFolder = settings.rootFolder;
       await this.saveSettings();
     }
-    this.device = { ...this.device, syncs };
-    this.app.saveLocalStorage(DEVICE_KEY, this.device);
+    this.store.setDeviceSyncs(syncs);
   }
 
   private async redirect(): Promise<Redirect> {
-    if (this.settings.returnRoute === "loopback" && Platform.isDesktopApp) {
+    if (this.store.settings.returnRoute === "loopback" && Platform.isDesktopApp) {
       // The desktop app runs on Electron, whose window loads Node's modules; mobile has none.
       const load = (window as unknown as { require?: (id: string) => unknown }).require;
       if (load !== undefined) return loopbackRedirect(load("http") as HttpServerModule, timers);
@@ -142,7 +139,7 @@ export default class NeonTeamspacePlugin extends Plugin {
 
   /** Signs in through the browser, where the person chooses the workspaces. */
   async connect(): Promise<void> {
-    if (!this.device.syncs) {
+    if (!this.store.device.syncs) {
       new Notice("Turn on syncing for this device first.");
       return;
     }
@@ -171,7 +168,6 @@ export default class NeonTeamspacePlugin extends Plugin {
 
   async disconnect(): Promise<void> {
     await this.oauth()?.signOut();
-    this.settings.oauth = null;
-    await this.saveSettings();
+    this.store.setCredentials({ ...this.store.credentials, oauth: null });
   }
 }

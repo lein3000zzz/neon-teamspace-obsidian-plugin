@@ -2,9 +2,13 @@ import { describe, expect, it } from "vitest";
 
 import {
   DEFAULT_SETTINGS,
+  NO_CREDENTIALS,
   checkFolderName,
   checkFolderPath,
   checkServerUrl,
+  holdsCredentials,
+  legacyCredentials,
+  loadCredentials,
   loadDevice,
   loadSettings,
   normaliseServerUrl,
@@ -41,22 +45,37 @@ describe("loadSettings", () => {
     });
   });
 
-  it("keeps a connection only with the device that made it, and tokens only whole", () => {
-    const tokens = { accessToken: "a", refreshToken: "r", expiresAt: 1, scope: "read write" };
-    expect(loadSettings({ oauth: { server: "s", clientId: "c", tokens } }).oauth).toBeNull();
+  it("holds no credentials, which stay on each device", () => {
+    const settings = loadSettings({ oauth: { server: "s" }, apiToken: "nw_secret" });
+    expect(settings).toEqual(DEFAULT_SETTINGS);
+    expect(Object.keys(settings)).not.toContain("oauth");
+    expect(Object.keys(settings)).not.toContain("apiToken");
+  });
+});
+
+describe("credentials", () => {
+  const tokens = { accessToken: "a", refreshToken: "r", expiresAt: 1, scope: "read write" };
+
+  it("load a connection's tokens only whole", () => {
+    expect(loadCredentials(null)).toEqual(NO_CREDENTIALS);
     expect(
-      loadSettings({ oauth: { server: "s", device: "d", clientId: "c", tokens } }).oauth,
-    ).toEqual({
-      server: "s",
-      device: "d",
-      clientId: "c",
-      tokens,
+      loadCredentials({ oauth: { server: "s", clientId: "c", tokens }, apiToken: "nw_x" }),
+    ).toEqual({ oauth: { server: "s", clientId: "c", tokens }, apiToken: "nw_x" });
+    expect(
+      loadCredentials({ oauth: { server: "s", clientId: 1, tokens: { accessToken: "a" } } }),
+    ).toEqual({ oauth: { server: "s", clientId: null, tokens: null }, apiToken: "" });
+  });
+
+  it("are taken over from data.json only by the device that made them", () => {
+    const data = { oauth: { server: "s", device: "d1", clientId: "c", tokens }, apiToken: "nw_x" };
+    expect(legacyCredentials(data, { id: "d1", syncs: true })).toEqual({
+      oauth: { server: "s", clientId: "c", tokens },
+      apiToken: "nw_x",
     });
-    expect(
-      loadSettings({
-        oauth: { server: "s", device: "d", clientId: 1, tokens: { accessToken: "a" } },
-      }).oauth,
-    ).toEqual({ server: "s", device: "d", clientId: null, tokens: null });
+    expect(legacyCredentials(data, { id: "d2", syncs: false })).toEqual(NO_CREDENTIALS);
+    expect(legacyCredentials(data, { id: "d1", syncs: false }).apiToken).toBe("");
+    expect(holdsCredentials(data)).toBe(true);
+    expect(holdsCredentials({ serverUrl: "x" })).toBe(false);
   });
 });
 

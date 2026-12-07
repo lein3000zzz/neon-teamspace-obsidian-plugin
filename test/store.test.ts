@@ -1,0 +1,102 @@
+import { describe, expect, it } from "vitest";
+
+import type { OAuthState } from "../src/auth/oauth";
+import { CREDENTIALS_KEY, DEVICE_KEY, PluginStore } from "../src/store";
+import { deviceStorage, type SharedData } from "./fixtures/storage";
+
+const connection = (refreshToken: string): OAuthState => ({
+  server: "https://neon.example.com",
+  clientId: "client-1",
+  tokens: { accessToken: "a", refreshToken, expiresAt: 1, scope: "read write" },
+});
+
+async function device(shared: SharedData, id: string): Promise<{ store: PluginStore }> {
+  const storage = deviceStorage(shared);
+  const store = new PluginStore(storage, () => id);
+  await store.load();
+  return { store };
+}
+
+describe("PluginStore", () => {
+  it("never writes credentials into data.json", async () => {
+    const shared: SharedData = { data: null };
+    const storage = deviceStorage(shared);
+    const store = new PluginStore(storage, () => "phone");
+    await store.load();
+    await store.oauth.save(connection("r1"));
+    store.setCredentials({ ...store.credentials, apiToken: "nw_token" });
+    store.settings.attachmentsFolder = "files";
+    await store.save();
+    expect(JSON.stringify(shared.data)).not.toMatch(/r1|nw_token/);
+    expect(shared.data).not.toHaveProperty("oauth");
+    expect(shared.data).not.toHaveProperty("apiToken");
+    expect(storage.local.get(CREDENTIALS_KEY)).toEqual({
+      oauth: connection("r1"),
+      apiToken: "nw_token",
+    });
+  });
+
+  it("keeps a device's tokens however another device saves the shared settings", async () => {
+    const shared: SharedData = { data: null };
+    const laptopStorage = deviceStorage(shared);
+    const laptop = new PluginStore(laptopStorage, () => "laptop");
+    await laptop.load();
+    laptop.setDeviceSyncs(true);
+    await laptop.oauth.save(connection("r1"));
+
+    const { store: phone } = await device(shared, "phone");
+    await laptop.oauth.save(connection("r2"));
+    phone.settings.attachmentsFolder = "files";
+    phone.settings.workspaces = ["w1"];
+    await phone.save();
+    expect(phone.oauth.load()).toBeNull();
+
+    // The laptop hears of the change while it runs, and after it starts again.
+    await laptop.reload();
+    expect(laptop.settings.attachmentsFolder).toBe("files");
+    expect(laptop.oauth.load()).toEqual(connection("r2"));
+    const restarted = new PluginStore(laptopStorage, () => "unused");
+    await restarted.load();
+    expect(restarted.oauth.load()).toEqual(connection("r2"));
+    expect(restarted.settings.workspaces).toEqual(["w1"]);
+  });
+
+  it("reads the shared settings again into the same object", async () => {
+    const shared: SharedData = { data: null };
+    const { store } = await device(shared, "laptop");
+    const settings = store.settings;
+    shared.data = { ...settings, rootFolder: "Team" };
+    await store.reload();
+    expect(store.settings).toBe(settings);
+    expect(settings.rootFolder).toBe("Team");
+  });
+
+  it("takes over the credentials an earlier version kept in data.json, once", async () => {
+    const legacy = { ...connection("r1"), device: "laptop" };
+    const shared: SharedData = {
+      data: { serverUrl: "https://neon.example.com", oauth: legacy, apiToken: "nw_old" },
+    };
+    const laptopStorage = deviceStorage(shared);
+    laptopStorage.local.set(DEVICE_KEY, { id: "laptop", syncs: true });
+    const laptop = new PluginStore(laptopStorage, () => "unused");
+    await laptop.load();
+    expect(laptop.credentials).toEqual({ oauth: connection("r1"), apiToken: "nw_old" });
+    expect(shared.data).toEqual({ ...laptop.settings });
+    expect(laptop.settings.serverUrl).toBe("https://neon.example.com");
+
+    // Signed out since: the old copy is never taken over again.
+    laptop.setCredentials({ oauth: null, apiToken: "" });
+    shared.data = { ...laptop.settings, oauth: legacy };
+    const again = new PluginStore(laptopStorage, () => "unused");
+    await again.load();
+    expect(again.oauth.load()).toBeNull();
+  });
+
+  it("gives another device nothing of a connection it did not make", async () => {
+    const shared: SharedData = {
+      data: { oauth: { ...connection("r1"), device: "laptop" }, apiToken: "nw_old" },
+    };
+    const { store: phone } = await device(shared, "phone");
+    expect(phone.credentials).toEqual({ oauth: null, apiToken: "" });
+  });
+});

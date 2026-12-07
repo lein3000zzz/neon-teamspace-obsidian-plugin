@@ -25,7 +25,7 @@ On Linux, where an `obsidian://` link may open a second Obsidian, set **Come bac
 
 The plugin talks only to the Neon Teamspace server you enter, to read and write the pages of the workspaces you choose, and it needs an account there. It sends no telemetry.
 
-The connection's tokens are kept in the plugin's `data.json`, in your vault's configuration folder. Only the device that made a connection uses it, so a copy that reaches another device through a sync tool stays unused there. Disconnecting revokes the connection on the server.
+What a device signs in with, the connection's tokens or a pasted API token, is kept in Obsidian's local storage on that device, outside the vault. It is never written to the plugin's `data.json`, so a sync tool never carries it to your other devices: each device that syncs connects on its own. Disconnecting revokes the connection on the server.
 
 ## License
 
