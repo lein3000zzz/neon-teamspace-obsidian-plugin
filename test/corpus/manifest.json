@@ -1,5 +1,5 @@
 {
-  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md). For each dialect, d1 and d2, it holds what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer.",
+  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md). For each dialect, d1 and d2, it holds what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer. Where a case lists dialects as unchanged, the note pulled back in them is note.md itself.",
   "dialects": [
     1,
     2
@@ -14,7 +14,11 @@
     {
       "name": "wikilinks",
       "about": "Wikilinks to synced pages become mentions; others, and those with a heading or block, stay wikilinks.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "escaping",
@@ -24,22 +28,37 @@
     {
       "name": "math",
       "about": "Inline and display math, which Neon holds as text.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1
+      ]
     },
     {
       "name": "references",
       "about": "Footnotes, tags, block references and Dataview fields, which Neon holds as text.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "callouts",
       "about": "Callouts and highlights, which dialect 1 holds as text.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "comments",
       "about": "%% and HTML comments, which never leave the vault.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "code",
@@ -49,7 +68,11 @@
     {
       "name": "lists-and-quotes",
       "about": "Nested lists, tasks and quotes.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "attachments",
@@ -59,12 +82,20 @@
     {
       "name": "tables",
       "about": "Tables, with pipes escaped in their cells.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "frontmatter",
       "about": "A page note's own front matter, which stays in the vault.",
-      "lineBreaks": "hard"
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
     },
     {
       "name": "strict-breaks",

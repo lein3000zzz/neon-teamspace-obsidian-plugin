@@ -224,6 +224,21 @@ describe("Obsidian syntax Neon holds as text", () => {
   });
 });
 
+describe("tables in dialect 2", () => {
+  it("read math holding a | as math again, and send it as Neon writes it, as text", () => {
+    both("| a |\n| --- |\n| \\$\\|x\\| + y\\$ |\n", "| a |\n| --- |\n| $\\|x\\| + y$ |\n", d2);
+    both("| a |\n| --- |\n| $x^2$ |\n", "| a |\n| --- |\n| $x^2$ |\n", d2);
+  });
+
+  it("send a wikilink as it stands, but one holding a | as text", () => {
+    both(
+      "| a | b |\n| --- | --- |\n| [[Journal]] | \\[[Journal\\|the log]\\] |\n",
+      "| a | b |\n| --- | --- |\n| [[Journal]] | [[Journal\\|the log]] |\n",
+      d2,
+    );
+  });
+});
+
 describe("line breaks", () => {
   it("send each line ending in a paragraph as a hard break, with Obsidian's default", () => {
     both("one\\\ntwo\\\nthree\n", "one\ntwo\nthree\n");

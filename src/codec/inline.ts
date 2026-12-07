@@ -123,6 +123,11 @@ function textOf(list: readonly Piece[], start: number, end: number): string {
     .join("");
 }
 
+/** Whether the pieces in `start..end` hold a `|`, escaped or not. */
+function holdsPipe(list: readonly Piece[], start: number, end: number): boolean {
+  return list.slice(start, end).some((piece) => piece.kind === "char" && piece.ch === "|");
+}
+
 /** Whether every piece but those in `start..end` is white space. */
 function alone(list: readonly Piece[], start: number, end: number): boolean {
   return list.every(
@@ -357,12 +362,14 @@ export function pullInline(content: string, context: InlineContext, options: Cod
     }
   }
   // Dialect 1 holds Obsidian's syntax as text, escaped; dialect 2 writes it as Obsidian does,
-  // but for a wikilink in a table cell, whose `|` it escapes as text.
+  // but for math and wikilinks holding a `|` in a table cell, which it escapes as text.
   const legacy = options.dialect === 1;
-  for (let index = 0; legacy && index < list.length; index += 1) {
+  for (let index = 0; (legacy || context.table) && index < list.length; index += 1) {
     const end = findMath(list, index, "pull", context.table);
     if (end === null || !rewrite.free(index, end)) continue;
-    rewrite.replace(index, end, cellText(textOf(list, index, end), context));
+    if (legacy || (charAt(list, index)!.escaped && holdsPipe(list, index, end))) {
+      rewrite.replace(index, end, cellText(textOf(list, index, end), context));
+    }
     index = end - 1;
   }
   for (let index = 0; (legacy || context.table) && index < list.length; index += 1) {
@@ -534,12 +541,18 @@ function pushWikilink(
       if (file) return `[${escapeText(label, { cell: context.table, dialect })}](${file.url})`;
     }
   }
-  // Dialect 2 reads a wikilink as it stands, but in a table cell, where its `|` would end the
-  // cell; dialect 1 holds it as text.
-  if (dialect >= 2 && !context.table) return null;
-  return escapeText(`${embed ? "!" : ""}[[${inner}]]`, {
+  // Dialect 2 writes a wikilink as it stands, but in a table cell where it holds a `|`, which
+  // would end the cell: there it is text, its outer brackets escaped and the pair inside them
+  // kept. Dialect 1 holds every wikilink as text.
+  const bang = embed ? "!" : "";
+  if (dialect >= 2) {
+    if (!context.table || !inner.includes("|")) return null;
+    if (!/[[\]]/.test(inner)) return `${bang}\\[[${escapeText(inner, { cell: true, dialect })}]\\]`;
+  }
+  return escapeText(`${bang}[[${inner}]]`, {
     cell: context.table,
     heading: context.heading,
+    dialect,
   });
 }
 
@@ -558,12 +571,16 @@ export function pushInline(content: string, context: InlineContext, options: Cod
     }
   });
   // Dialect 1 holds math and footnotes as text, escaped; dialect 2 reads them as they stand,
-  // so they are only kept from the other transforms.
+  // so they are only kept from the other transforms, but for math holding a `|` in a table
+  // cell, which it holds as text.
   for (let index = 0; index < list.length; index += 1) {
     const end = findMath(list, index, "push", context.table);
     if (end === null || !rewrite.free(index, end)) continue;
-    if (legacy) rewrite.replace(index, end, escape(cell(rawOf(list, index, end))));
-    else rewrite.keep(index, end);
+    if (legacy || (context.table && holdsPipe(list, index, end))) {
+      rewrite.replace(index, end, escape(cell(rawOf(list, index, end))));
+    } else {
+      rewrite.keep(index, end);
+    }
     index = end - 1;
   }
   for (let index = 0; index < list.length; index += 1) {

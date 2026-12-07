@@ -12,7 +12,7 @@ const root = join(import.meta.dirname, "..", "corpus");
 interface Manifest {
   dialects: Dialect[];
   notePath: string;
-  cases: Array<{ name: string; about: string; lineBreaks: LineBreaks }>;
+  cases: Array<{ name: string; about: string; lineBreaks: LineBreaks; unchanged?: Dialect[] }>;
 }
 
 const manifest = JSON.parse(readFileSync(join(root, "manifest.json"), "utf8")) as Manifest;
@@ -47,6 +47,12 @@ describe("the corpus", () => {
         it("pulls Neon's markdown into the note", () => {
           expect(pull({ ...options, markdown: neon, previous: note }).note).toBe(pulled);
         });
+
+        if (note !== null && entry.unchanged?.includes(dialect)) {
+          it("pulls the note back as it was written", () => {
+            expect(pulled).toBe(note);
+          });
+        }
 
         it("pushes the pulled note back as exactly Neon's markdown", () => {
           expect(push({ ...options, note: pulled, base: neon }).markdown).toBe(
