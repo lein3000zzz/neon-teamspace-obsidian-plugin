@@ -15,6 +15,7 @@ import {
   decodeLinkPath,
   encodeLinkPath,
   fitsWikilink,
+  fitsWikilinkPath,
   formatNeonEmbed,
   formatWikilink,
   isFileUrl,
@@ -317,14 +318,15 @@ function pullLink(
     if (target?.kind !== "page") return link.raw;
     const path = options.index.pageLink(target.id, options.path);
     const label = decode(link.text);
-    if (path === null || !fitsWikilink(path) || !fitsWikilink(label)) return link.raw;
+    if (path === null || !fitsWikilinkPath(path) || !fitsWikilink(label)) return link.raw;
     return formatWikilink(path, label, { table: context.table });
   }
   if (!isFileUrl(link.destination)) return link.raw;
   const path = options.index.fileLink(link.destination, options.path);
   if (path === null) return link.raw;
   const text = decode(link.text);
-  const plain = wikilinks && link.title === null && text === basename(path) && fitsWikilink(path);
+  const plain =
+    wikilinks && link.title === null && text === basename(path) && fitsWikilinkPath(path);
   if (plain && (!link.image || (lone && context.topLevel))) {
     return formatWikilink(path, null, { embed: link.image, table: context.table });
   }
@@ -349,7 +351,7 @@ export function pullInline(content: string, context: InlineContext, options: Cod
       const embed = findNeonEmbed(list, index);
       if (!embed || !rewrite.free(index, embed.end)) continue;
       const path = options.index.pageLink(embed.id, options.path);
-      if (path === null || !fitsWikilink(path)) {
+      if (path === null || !fitsWikilinkPath(path)) {
         rewrite.keep(index, embed.end);
       } else {
         rewrite.replace(

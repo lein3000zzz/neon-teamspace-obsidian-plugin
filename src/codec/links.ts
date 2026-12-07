@@ -42,6 +42,14 @@ export function fitsWikilink(text: string): boolean {
 }
 
 /**
+ * Whether a path can stand as a wikilink's link: as `fitsWikilink`, and without a `#`, which
+ * would start a heading or block the link names in the note. An alias may hold one.
+ */
+export function fitsWikilinkPath(path: string): boolean {
+  return fitsWikilink(path) && !path.includes("#");
+}
+
+/**
  * A wikilink to `link`, with `alias` when it says something else than the link's name.
  * In a table cell the `|` before the alias is escaped, as Obsidian needs there.
  */

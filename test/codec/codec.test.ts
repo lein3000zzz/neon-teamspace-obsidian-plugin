@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { dialectOf, pull, push, type CodecOptions } from "../../src/codec";
-import { NO_LINKS } from "../../src/codec/types";
+import { NO_LINKS, type LinkIndex } from "../../src/codec/types";
 import { fixtureLinks, NOTE_PATH } from "../fixtures/links";
 
 const ROADMAP = "0193a5b2-0000-7000-8000-0000000000b1";
@@ -66,6 +66,31 @@ describe("page mentions and wikilinks", () => {
   it("leaves people's mentions and links that only look like mentions", () => {
     const text = "@[Ada](user:0193a5b2-0000-7000-8000-0000000000a1) and \\@[x](user:1)\n";
     both(text, text);
+  });
+
+  it("leaves a mention, embed or file link whose note's link holds a #, which a wikilink cannot", () => {
+    const hashed: LinkIndex = {
+      pageLink: () => "C# basics",
+      resolvePage: (link) => (link === "C# basics" ? { id: ROADMAP, title: link } : null),
+      fileLink: () => "Issue #12.pdf",
+      resolveFile: (link) => (link === "Issue #12.pdf" ? { url: DIAGRAM, name: link } : null),
+    };
+    for (const options of [d1, d2]) {
+      const mention = `See @[C# basics](page:${ROADMAP}).\n`;
+      both(mention, mention, { ...options, index: hashed });
+      both(`[Issue #12.pdf](${DIAGRAM})\n`, "[Issue #12.pdf](Issue%20%2312.pdf)\n", {
+        ...options,
+        index: hashed,
+      });
+    }
+    const embed = `![[C# basics]]{page:${ROADMAP}}\n`;
+    both(embed, embed, { ...d2, index: hashed });
+  });
+
+  it("keeps a # in an alias", () => {
+    for (const options of [d1, d2]) {
+      both(`See @[Issue #12](page:${ROADMAP}).\n`, "See [[Roadmap|Issue #12]].\n", options);
+    }
   });
 
   it("escapes a wikilink to a note Neon does not know, and a link to a heading", () => {
