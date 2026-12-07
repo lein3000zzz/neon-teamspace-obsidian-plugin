@@ -1,7 +1,7 @@
 import { Platform, PluginSettingTab, Setting, type App } from "obsidian";
 
 import type NeonTeamspacePlugin from "./main";
-import { checkFolderName, checkFolderPath, checkServerUrl, normaliseServerUrl } from "./settings";
+import { ServerField, checkFolderName, checkFolderPath } from "./settings";
 
 /** The plugin's tab in Obsidian's settings. */
 export class NeonSettingTab extends PluginSettingTab {
@@ -39,17 +39,23 @@ export class NeonSettingTab extends PluginSettingTab {
 
     const serverHelp = "The address of your Neon Teamspace server.";
     const server = new Setting(containerEl).setName("Server").setDesc(serverHelp);
-    server.addText((text) =>
+    const serverField = new ServerField((url) => plugin.setServer(url));
+    server.addText((text) => {
       text
         .setPlaceholder("https://neon.example.com")
         .setValue(settings.serverUrl)
-        .onChange(async (value) => {
-          const message = value.trim() === "" ? null : checkServerUrl(value);
+        .onChange((value) => {
+          problem(server, serverField.input(value), serverHelp);
+        });
+      // Kept when editing ends: on leaving the field, or Enter.
+      text.inputEl.addEventListener("change", () => {
+        const before = settings.serverUrl;
+        void serverField.commit(text.getValue()).then((message) => {
           problem(server, message, serverHelp);
-          if (message !== null) return;
-          await plugin.setServer(value.trim() === "" ? "" : normaliseServerUrl(value));
-        }),
-    );
+          if (settings.serverUrl !== before) this.display();
+        });
+      });
+    });
 
     new Setting(containerEl).setName("Folders").setHeading();
     const rootHelp =

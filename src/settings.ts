@@ -199,6 +199,27 @@ export function normaliseServerUrl(value: string): string {
   return `${url.origin}${url.pathname.replace(/\/+$/, "")}`;
 }
 
+/**
+ * The server field. What is typed is checked as it is typed, and kept only when editing ends,
+ * on leaving the field or pressing Enter: an address half typed, or a character typed and
+ * deleted, never replaces the one saved, nor clears the workspaces chosen for it.
+ */
+export class ServerField {
+  constructor(private readonly keep: (url: string) => Promise<void>) {}
+
+  /** What is wrong with what is typed so far, or null; nothing is saved. */
+  input(value: string): string | null {
+    return value.trim() === "" ? null : checkServerUrl(value);
+  }
+
+  /** Keeps what was typed, when editing ends, if it is an address; what is wrong, or null. */
+  async commit(value: string): Promise<string | null> {
+    const problem = this.input(value);
+    if (problem === null) await this.keep(value.trim() === "" ? "" : normaliseServerUrl(value));
+    return problem;
+  }
+}
+
 const RESERVED = /[\\:*?"<>|#^[\]]/;
 
 /** What is wrong with a folder path in the vault, or null. */

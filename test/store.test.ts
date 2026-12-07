@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { OAuthState } from "../src/auth/oauth";
+import { ServerField } from "../src/settings";
 import { CREDENTIALS_KEY, DEVICE_KEY, PluginStore } from "../src/store";
 import { deviceStorage, type SharedData } from "./fixtures/storage";
 import { MemoryVault } from "./fixtures/vault";
@@ -156,5 +157,26 @@ describe("the root folder and the server", () => {
 
     await store.setServer("https://neon.example.com");
     expect(await store.claimRootFolder(vault)).toBe(true);
+  });
+});
+
+describe("the server field", () => {
+  it("keeps the address when editing ends, so an edit undone keeps the workspaces", async () => {
+    const { store } = await device({ data: null }, "laptop");
+    await store.setServer("https://neon.example.com");
+    store.settings.workspaces = ["w1"];
+    const field = new ServerField((url) => store.setServer(url));
+    expect(field.input("https://neon.example.co")).toBeNull();
+    expect(field.input("https://neon.example.com")).toBeNull();
+    expect(await field.commit(" https://neon.example.com/ ")).toBeNull();
+    expect(store.settings.workspaces).toEqual(["w1"]);
+
+    expect(field.input("http://neon.example.com")).toMatch(/https/);
+    expect(await field.commit("http://neon.example.com")).toMatch(/https/);
+    expect(store.settings.serverUrl).toBe("https://neon.example.com");
+
+    expect(await field.commit("https://other.example.com")).toBeNull();
+    expect(store.settings.serverUrl).toBe("https://other.example.com");
+    expect(store.settings.workspaces).toEqual([]);
   });
 });
