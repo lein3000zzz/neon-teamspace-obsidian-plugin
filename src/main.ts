@@ -1,13 +1,14 @@
 import { Notice, Platform, Plugin } from "obsidian";
 
-import { NeonClient, staticToken, type Credentials } from "./api/client";
+import type { NeonClient } from "./api/client";
 import { obsidianHttp } from "./api/request-url";
-import { OAuthClient, signIn, type Redirect } from "./auth/oauth";
+import { signIn, type Redirect } from "./auth/oauth";
 import { randomToken } from "./auth/pkce";
 import { ProtocolCallbacks, loopbackRedirect, type HttpServerModule } from "./auth/redirect";
 import { ObsidianVault } from "./obsidian/vault";
 import { NeonSettingTab } from "./settings-tab";
-import { checkServerUrl } from "./settings";
+import { Connection } from "./connection";
+import type { SignInMethod } from "./settings";
 import { PluginStore } from "./store";
 import { isEmptyFolder } from "./sync/vault";
 
@@ -30,6 +31,7 @@ export default class NeonTeamspacePlugin extends Plugin {
     },
     () => randomToken(16),
   );
+  private readonly connection = new Connection(this.store, obsidianHttp);
   private tab: NeonSettingTab | null = null;
   private readonly callbacks = new ProtocolCallbacks(timers);
   /** The redirect a sign-in waits on, closed if the plugin unloads first. */
@@ -78,30 +80,26 @@ export default class NeonTeamspacePlugin extends Plugin {
     await this.store.save();
   }
 
-  /** The OAuth client for the server, with this device's tokens, or null without a server. */
-  private oauth(): OAuthClient | null {
-    const server = this.store.settings.serverUrl;
-    if (checkServerUrl(server) !== null) return null;
-    return new OAuthClient(server, obsidianHttp, this.store.oauth);
-  }
-
   /** Whether this device holds a connection to the server. */
   connected(): boolean {
-    if (this.store.settings.signIn === "token") return this.store.credentials.apiToken !== "";
-    return this.oauth()?.signedIn ?? false;
+    return this.connection.connected();
   }
 
   /** A client of the server, or null when this device does not sync or is not connected. */
   client(): NeonClient | null {
-    const { settings, credentials, device } = this.store;
-    if (!device.syncs || !this.connected()) return null;
-    const signIn: Credentials | null =
-      settings.signIn === "token" ? staticToken(credentials.apiToken) : this.oauth();
-    return signIn === null ? null : new NeonClient(settings.serverUrl, obsidianHttp, signIn);
+    return this.connection.client();
   }
 
   async setServer(url: string): Promise<void> {
+    if (url === this.store.settings.serverUrl) return;
+    this.connection.reset();
     await this.store.setServer(url);
+  }
+
+  async setSignIn(method: SignInMethod): Promise<void> {
+    this.connection.reset();
+    this.store.settings.signIn = method;
+    await this.saveSettings();
   }
 
   /** Keeps the API token pasted on this device, for this device alone. */
@@ -143,7 +141,7 @@ export default class NeonTeamspacePlugin extends Plugin {
       new Notice("Turn on syncing for this device first.");
       return;
     }
-    const oauth = this.oauth();
+    const oauth = this.connection.oauth();
     if (oauth === null) {
       new Notice("Enter your Neon server's address first.");
       return;
@@ -167,7 +165,8 @@ export default class NeonTeamspacePlugin extends Plugin {
   }
 
   async disconnect(): Promise<void> {
-    await this.oauth()?.signOut();
+    await this.connection.oauth()?.signOut();
+    this.connection.reset();
     this.store.setCredentials({ ...this.store.credentials, oauth: null });
   }
 }

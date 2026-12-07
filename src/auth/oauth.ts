@@ -365,10 +365,14 @@ export class OAuthClient implements Credentials {
       return true;
     }
     const error = oauthError(response, "").code;
+    // Signed out only if the token refused is still the one saved: a newer pair saved while
+    // this request was out, by a sign-in or another refresh, stays.
+    const current = this.state();
+    if (current.tokens?.refreshToken !== state.tokens.refreshToken) return false;
     if (error === "invalid_grant") {
-      await this.store.save({ ...state, tokens: null });
+      await this.store.save({ ...current, tokens: null });
     } else if (error === "invalid_client") {
-      await this.store.save({ ...state, clientId: null, tokens: null });
+      await this.store.save({ ...current, clientId: null, tokens: null });
     }
     return false;
   }

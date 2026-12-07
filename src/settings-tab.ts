@@ -75,8 +75,7 @@ export class NeonSettingTab extends PluginSettingTab {
           .addOption("token", "API token")
           .setValue(settings.signIn)
           .onChange(async (value) => {
-            settings.signIn = value === "token" ? "token" : "oauth";
-            await plugin.saveSettings();
+            await plugin.setSignIn(value === "token" ? "token" : "oauth");
             this.display();
           }),
       );

@@ -15,16 +15,16 @@ To try the plugin, link or copy `main.js`, `manifest.json` and `styles.css` into
 
 ## Layout
 
-| Path                                                                    | What it holds                                                                                           |
-| ----------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
-| `src/codec`                                                             | The conversion between Neon's markdown and Obsidian notes. Pure: no Obsidian, no I/O.                   |
-| `src/api`                                                               | The client of Neon's REST API, over an `Http` function: `requestUrl` in Obsidian.                       |
-| `src/auth`                                                              | Signing in: OAuth 2.1 with PKCE, and the two ways back from the browser.                                |
-| `src/sync`                                                              | The interfaces the sync engine builds on: the index, the links and the vault.                           |
-| `src/obsidian`                                                          | Those interfaces over Obsidian's Vault, FileManager and MetadataCache.                                  |
-| `src/settings.ts`, `src/store.ts`, `src/settings-tab.ts`, `src/main.ts` | The settings, where they and each device's credentials are kept, their tab, and the plugin's lifecycle. |
-| `test`                                                                  | The Vitest tests, their fixtures, and the round-trip corpus in `test/corpus`.                           |
-| `scripts`                                                               | The corpus tools and the install check.                                                                 |
+| Path                                                                                         | What it holds                                                                                                                                    |
+| -------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `src/codec`                                                                                  | The conversion between Neon's markdown and Obsidian notes. Pure: no Obsidian, no I/O.                                                            |
+| `src/api`                                                                                    | The client of Neon's REST API, over an `Http` function: `requestUrl` in Obsidian.                                                                |
+| `src/auth`                                                                                   | Signing in: OAuth 2.1 with PKCE, and the two ways back from the browser.                                                                         |
+| `src/sync`                                                                                   | The interfaces the sync engine builds on: the index, the links and the vault.                                                                    |
+| `src/obsidian`                                                                               | Those interfaces over Obsidian's Vault, FileManager and MetadataCache.                                                                           |
+| `src/settings.ts`, `src/store.ts`, `src/connection.ts`, `src/settings-tab.ts`, `src/main.ts` | The settings, where they and each device's credentials are kept, the one connection to the server, the settings tab, and the plugin's lifecycle. |
+| `test`                                                                                       | The Vitest tests, their fixtures, and the round-trip corpus in `test/corpus`.                                                                    |
+| `scripts`                                                                                    | The corpus tools and the install check.                                                                                                          |
 
 Everything outside `src/obsidian`, `src/settings-tab.ts`, `src/main.ts` and `src/api/request-url.ts` runs without Obsidian, so the tests reach it.
 

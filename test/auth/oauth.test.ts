@@ -384,6 +384,23 @@ describe("OAuthClient", () => {
     expect(clientStore.load()).toEqual({ server: BASE, clientId: null, tokens: null });
   });
 
+  it("keeps a newer pair saved while a refused refresh was out", async () => {
+    for (const error of ["invalid_grant", "invalid_client"]) {
+      const store = memoryStore(connected(0));
+      const newer = connected(3_600_000);
+      newer.tokens!.refreshToken = "nwr_newer";
+      const server = authServer({
+        "/api/v1/oauth/token": () => {
+          // Another refresh, or a sign-in, saved its pair first.
+          void store.save(newer);
+          return { status: 400, json: { error } };
+        },
+      });
+      expect(await new OAuthClient(BASE, server.http, store).refresh()).toBe(false);
+      expect(store.load()).toEqual(newer);
+    }
+  });
+
   it("keeps the tokens when the server is busy or does not answer", async () => {
     const busy = authServer({
       "/api/v1/oauth/token": () => ({ status: 429, json: { error: "rate_limited" } }),
