@@ -174,6 +174,10 @@ describe("front matter", () => {
       body: "body",
     });
     expect(splitFrontmatter("text\n---\na: 1\n---\n").block).toBeNull();
+    expect(splitFrontmatter("---\n\nA page's text\n\n---\n").block).toBeNull();
+    expect(splitFrontmatter('---\n# a comment\n"quoted key": 1\n---\n').yaml).toBe(
+      '# a comment\n"quoted key": 1',
+    );
     expect(splitFrontmatter("---\nnot closed\n").block).toBeNull();
   });
 

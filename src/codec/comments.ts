@@ -21,6 +21,11 @@ export interface LocalComment {
   length: number;
   /** Whether it stood on lines of its own. */
   block: boolean;
+  /**
+   * Whether it was closed. An unclosed comment hides the rest of the note, so none of that
+   * rest is sent; the sync asks before a push that would remove it from Neon.
+   */
+  closed: boolean;
 }
 
 /** How much text around a comment anchors it. */
@@ -34,6 +39,7 @@ const OPENERS: ReadonlyArray<readonly [string, string]> = [
 interface Span {
   start: number;
   end: number;
+  closed?: boolean;
 }
 
 /** The first comment in `text` at or after `from`, outside code. */
@@ -70,10 +76,10 @@ function nextComment(text: string, from: number): Span | null {
         if (opener) {
           const start = lineStart + column;
           const close = text.indexOf(opener[1], start + opener[0].length);
-          if (close >= 0) return { start, end: close + opener[1].length };
+          if (close >= 0) return { start, end: close + opener[1].length, closed: true };
           // An unclosed comment hides the rest of the note, but not its final line ending.
           const end = text.replace(/\n+$/, "").length;
-          return { start, end: Math.max(end, start + opener[0].length) };
+          return { start, end: Math.max(end, start + opener[0].length), closed: false };
         }
         column += 1;
       }
@@ -133,23 +139,29 @@ function cutFor(text: string, span: Span): Span & { block: boolean } {
 /** A note without its comments, and the comments with their anchors. */
 export function extractComments(note: string): { text: string; comments: LocalComment[] } {
   let text = note;
-  const cuts: Array<{ cut: string; offset: number; block: boolean }> = [];
+  const cuts: Array<{ cut: string; offset: number; block: boolean; closed: boolean }> = [];
   let from = 0;
   for (;;) {
     const span = nextComment(text, from);
     if (!span) break;
     const cut = cutFor(text, span);
-    cuts.push({ cut: text.slice(cut.start, cut.end), offset: cut.start, block: cut.block });
+    cuts.push({
+      cut: text.slice(cut.start, cut.end),
+      offset: cut.start,
+      block: cut.block,
+      closed: span.closed !== false,
+    });
     text = text.slice(0, cut.start) + text.slice(cut.end);
     from = cut.start;
   }
-  const comments = cuts.map(({ cut, offset, block }) => ({
+  const comments = cuts.map(({ cut, offset, block, closed }) => ({
     cut,
     before: text.slice(Math.max(0, offset - CONTEXT), offset),
     after: text.slice(offset, offset + CONTEXT),
     offset,
     length: text.length,
     block,
+    closed,
   }));
   return { text, comments };
 }

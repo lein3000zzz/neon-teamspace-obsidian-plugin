@@ -117,24 +117,32 @@ export function pullBody(body: string, options: CodecOptions): string {
   return joinLines(out, final);
 }
 
-/** The lines of display math in a note: `$$` alone or opening a line, to the line ending in `$$`. */
-function mathBlocks(lines: readonly string[], placed: readonly Line[]): Set<number> {
-  const found = new Set<number>();
+/**
+ * The lines of display math in a note: a line whose content is `$$`, or opens with it, to the
+ * line ending in `$$`. The opening line may be a list item's; the lines after it are TeX, read
+ * past their quote markers and indentation alone.
+ */
+function mathBlocks(lines: readonly string[], placed: readonly Line[]): Map<number, string> {
+  const found = new Map<number, string>();
   for (let start = 0; start < lines.length; start += 1) {
-    if (placed[start]!.kind !== "text") continue;
-    const opening = lines[start]!.replace(QUOTE_PREFIX, "").trim();
+    const opener = placed[start]!;
+    if (opener.kind !== "text") continue;
+    const opening = opener.content.trim();
     if (!opening.startsWith("$$") || opening.slice(2).includes("$$")) continue;
     let end = -1;
     for (let at = start + 1; at < lines.length; at += 1) {
       const rest = lines[at]!.replace(QUOTE_PREFIX, "");
-      if (rest.trim() === "" || placed[at]!.quote !== placed[start]!.quote) break;
+      if (rest.trim() === "" || placed[at]!.quote !== opener.quote) break;
       if (rest.trimEnd().endsWith("$$")) {
         end = at;
         break;
       }
     }
     if (end < 0) continue;
-    for (let at = start; at <= end; at += 1) found.add(at);
+    found.set(start, opener.prefix);
+    for (let at = start + 1; at <= end; at += 1) {
+      found.set(at, QUOTE_PREFIX.exec(lines[at]!)![0]);
+    }
     start = end;
   }
   return found;
@@ -147,12 +155,12 @@ export function pushBody(body: string, options: CodecOptions): string {
   const out = [...lines];
   const math = mathBlocks(lines, placed);
   placed.forEach((line, index) => {
-    if (math.has(index)) {
+    const mathPrefix = math.get(index);
+    if (mathPrefix !== undefined) {
       // Math is text to Neon: every character escaped, each line its own, kept by a hard break.
-      const text = lines[index]!;
-      const prefix = /^(?:[ \t]{0,3}>[ \t]?)*[ \t]*/.exec(text)![0];
-      const escaped = escapeLineStart(escapeText(text.slice(prefix.length).trimEnd()));
-      out[index] = prefix + escaped + (math.has(index + 1) ? "\\" : "");
+      const content = lines[index]!.slice(mathPrefix.length).trimEnd();
+      const escaped = escapeLineStart(escapeText(content));
+      out[index] = mathPrefix + escaped + (math.has(index + 1) ? "\\" : "");
       return;
     }
     switch (line.kind) {

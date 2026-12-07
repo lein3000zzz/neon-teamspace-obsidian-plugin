@@ -24,8 +24,10 @@ describe("extractComments", () => {
     expect(extractComments("a <!-- hidden --> b\n<!-- block x -->\nc\n").text).toBe("a b\nc\n");
   });
 
-  it("runs an unclosed comment to the end, but for the last line ending", () => {
-    expect(extractComments("a\nb %% rest\nof it\n").text).toBe("a\nb\n");
+  it("runs an unclosed comment to the end, but for the last line ending, and says so", () => {
+    const { text, comments } = extractComments("a %%closed%%\nb %% rest\nof it\n");
+    expect(text).toBe("a\nb\n");
+    expect(comments.map((comment) => comment.closed)).toEqual([true, false]);
   });
 
   it("finds no comment in code or behind a backslash", () => {

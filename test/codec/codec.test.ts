@@ -141,7 +141,8 @@ describe("Obsidian syntax Neon holds as text", () => {
     for (const text of ["$5 and $10\n", "$ alone\n", "a$b $ c$\n"]) expect(toNote(text)).toBe(text);
   });
 
-  it("keeps display math on its lines", () => {
+  it("keeps display math on its lines, in a list item too", () => {
+    both("- $$\\\n  \\\\frac{a}{b}\\\n  $$\n- next\n", "- $$\n  \\frac{a}{b}\n  $$\n- next\n");
     both("$$\\\n\\\\int x\\\n\\- y\\\n$$\n", "$$\n\\int x\n- y\n$$\n");
     both("$$\\\n\\\\int x\\\n$$\n", "$$\n\\int x\n$$\n", { ...d1, lineBreaks: "soft" });
   });
@@ -221,6 +222,14 @@ describe("line breaks", () => {
 });
 
 describe("pull and push", () => {
+  it("keep a page that starts with a divider from reading as front matter", () => {
+    const neon = "<!-- block a -->\n---\n\n<!-- block b -->\ntext\n\n<!-- block c -->\n---\n";
+    const { note } = pull({ ...d1, markdown: neon });
+    expect(note).toBe("---\n---\n---\n\ntext\n\n---\n");
+    expect(push({ ...d1, note }).markdown).toBe("---\n\ntext\n\n---\n");
+    expect(push({ ...d1, note: "---\n\ntext\n\n---\n" }).markdown).toBe("---\n\ntext\n\n---\n");
+  });
+
   it("keep the note's comments and front matter in the vault", () => {
     const note = "---\ntags: [a]\n---\n# T\n\nText %%mine%% here.\n";
     const pushed = push({ ...d1, note });

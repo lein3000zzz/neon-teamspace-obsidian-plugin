@@ -13,13 +13,19 @@
 import { stripBlockIds, type BlockId } from "./block-ids";
 import { pullBody, pushBody } from "./body";
 import { extractComments, insertComments, type LocalComment } from "./comments";
-import { frontmatterBlock, splitFrontmatter, type Yaml } from "./frontmatter";
+import { EMPTY_FRONTMATTER, frontmatterBlock, splitFrontmatter, type Yaml } from "./frontmatter";
 import { rowChanges, rowFrontmatter, type Row, type RowChanges } from "./properties";
 import type { CodecOptions } from "./types";
 
 export { blockOfLine, stripBlockIds, withBlockIds, type BlockId } from "./block-ids";
 export { extractComments, insertComments, type LocalComment } from "./comments";
-export { frontmatterBlock, splitFrontmatter, type SplitNote, type Yaml } from "./frontmatter";
+export {
+  EMPTY_FRONTMATTER,
+  frontmatterBlock,
+  splitFrontmatter,
+  type SplitNote,
+  type Yaml,
+} from "./frontmatter";
 export {
   frontmatterValue,
   rowChanges,
@@ -114,6 +120,9 @@ export function pull(input: PullInput): PulledNote {
     if (!input.yaml) throw new Error("a row's note needs YAML to write its properties");
     block = rowBlock(input.row, block, yaml, input.yaml);
   }
+  // A page that starts with a divider gets empty front matter before it, or Obsidian, and the
+  // next push, would read the divider as the start of front matter.
+  if (block === null && /^---[ \t]*(?:\n|$)/.test(note)) block = EMPTY_FRONTMATTER;
   return { note: (block ?? "") + note, body, ids };
 }
 
