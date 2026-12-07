@@ -9,6 +9,7 @@ import type { OAuthState, OAuthStore } from "./auth/oauth";
 import { isEmptyFolder, type VaultAdapter } from "./sync/vault";
 import {
   NO_CREDENTIALS,
+  folderConnected,
   holdsCredentials,
   legacyCredentials,
   loadCredentials,
@@ -90,28 +91,31 @@ export class PluginStore {
   /**
    * Connects the vault to its root folder, before it first signs in or syncs: the folder must
    * be empty, or new, so Neon's pages never mix with notes Neon does not know. False when it is
-   * not. A folder connected stays so.
+   * not. A folder connected stays so, for the server it was connected for.
    */
   async claimRootFolder(vault: VaultAdapter): Promise<boolean> {
     const settings = this.settings;
-    if (settings.connectedFolder === settings.rootFolder) return true;
+    if (folderConnected(settings)) return true;
     if (!(await isEmptyFolder(vault, settings.rootFolder))) return false;
     settings.connectedFolder = settings.rootFolder;
+    settings.connectedServer = settings.serverUrl;
     await this.save();
     return true;
   }
 
   /**
-   * Chooses the root folder: any while none is connected, and another than the connected one
-   * only while that one is still empty, which then is connected no more. What is wrong, or null.
+   * Chooses the root folder: any while none is connected for the server, and another than the
+   * connected one only while that one is still empty, which then is connected no more. What is
+   * wrong, or null.
    */
   async setRootFolder(folder: string, vault: VaultAdapter): Promise<string | null> {
     const settings = this.settings;
-    if (settings.connectedFolder !== null && settings.connectedFolder !== folder) {
-      if (!(await isEmptyFolder(vault, settings.connectedFolder))) {
+    if (folderConnected(settings) && settings.connectedFolder !== folder) {
+      if (!(await isEmptyFolder(vault, settings.rootFolder))) {
         return "This vault syncs into another folder already.";
       }
       settings.connectedFolder = null;
+      settings.connectedServer = null;
     }
     settings.rootFolder = folder;
     await this.save();

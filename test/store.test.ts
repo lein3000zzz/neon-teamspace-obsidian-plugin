@@ -138,3 +138,23 @@ describe("the root folder", () => {
     expect(await store.setRootFolder("Team", vault)).toBeNull();
   });
 });
+
+describe("the root folder and the server", () => {
+  it("is checked empty again for another server, and connected again for the first", async () => {
+    const { store } = await device({ data: null }, "laptop");
+    const vault = new MemoryVault();
+    await store.setServer("https://neon.example.com");
+    expect(await store.claimRootFolder(vault)).toBe(true);
+    await vault.write("Neon/Page.md", "From the first server.\n");
+
+    await store.setServer("https://other.example.com");
+    expect(await store.claimRootFolder(vault)).toBe(false);
+    expect(store.settings.connectedServer).toBe("https://neon.example.com");
+    // Not connected for this server, so another folder may be chosen for it.
+    expect(await store.setRootFolder("Other", vault)).toBeNull();
+    expect(await store.setRootFolder("Neon", vault)).toBeNull();
+
+    await store.setServer("https://neon.example.com");
+    expect(await store.claimRootFolder(vault)).toBe(true);
+  });
+});

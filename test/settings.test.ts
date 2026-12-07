@@ -6,6 +6,7 @@ import {
   checkFolderName,
   checkFolderPath,
   checkServerUrl,
+  folderConnected,
   holdsCredentials,
   legacyCredentials,
   loadCredentials,
@@ -31,6 +32,7 @@ describe("loadSettings", () => {
       rootFolder: "Team",
       attachmentsFolder: "files",
       connectedFolder: "Team",
+      connectedServer: "https://other.example.com",
       unknown: true,
     });
     expect(settings).toEqual({
@@ -42,7 +44,17 @@ describe("loadSettings", () => {
       rootFolder: "Team",
       attachmentsFolder: "files",
       connectedFolder: "Team",
+      connectedServer: "https://other.example.com",
     });
+  });
+
+  it("takes a folder connected before servers were recorded as connected for the server saved", () => {
+    const settings = loadSettings({
+      serverUrl: "https://neon.example.com",
+      connectedFolder: "Neon",
+    });
+    expect(settings.connectedServer).toBe("https://neon.example.com");
+    expect(loadSettings({ serverUrl: "https://neon.example.com" }).connectedServer).toBeNull();
   });
 
   it("holds no credentials, which stay on each device", () => {
@@ -50,6 +62,23 @@ describe("loadSettings", () => {
     expect(settings).toEqual(DEFAULT_SETTINGS);
     expect(Object.keys(settings)).not.toContain("oauth");
     expect(Object.keys(settings)).not.toContain("apiToken");
+  });
+});
+
+describe("folderConnected", () => {
+  const connected = {
+    ...DEFAULT_SETTINGS,
+    serverUrl: "https://neon.example.com",
+    rootFolder: "Neon",
+    connectedFolder: "Neon",
+    connectedServer: "https://neon.example.com",
+  };
+
+  it("holds for the folder and the server it was connected with alone", () => {
+    expect(folderConnected(connected)).toBe(true);
+    expect(folderConnected({ ...connected, serverUrl: "https://other.example.com" })).toBe(false);
+    expect(folderConnected({ ...connected, rootFolder: "Team" })).toBe(false);
+    expect(folderConnected({ ...connected, connectedFolder: null })).toBe(false);
   });
 });
 

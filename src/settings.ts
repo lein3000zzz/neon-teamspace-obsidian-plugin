@@ -27,6 +27,8 @@ export interface NeonSettings {
   attachmentsFolder: string;
   /** The root folder this vault was connected with, once it was checked empty. */
   connectedFolder: string | null;
+  /** The server it was connected for; another server's pages need an empty folder again. */
+  connectedServer: string | null;
 }
 
 /**
@@ -57,6 +59,7 @@ export const DEFAULT_SETTINGS: NeonSettings = {
   rootFolder: "Neon",
   attachmentsFolder: "_attachments",
   connectedFolder: null,
+  connectedServer: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -135,8 +138,10 @@ export function loadSettings(data: unknown): NeonSettings {
     const value = saved[key];
     return typeof value === "string" ? value : fallback;
   };
+  const serverUrl = text("serverUrl", DEFAULT_SETTINGS.serverUrl);
+  const connectedFolder = typeof saved.connectedFolder === "string" ? saved.connectedFolder : null;
   return {
-    serverUrl: text("serverUrl", DEFAULT_SETTINGS.serverUrl),
+    serverUrl,
     signIn: saved.signIn === "token" ? "token" : "oauth",
     returnRoute: saved.returnRoute === "loopback" ? "loopback" : "uri",
     workspaces: Array.isArray(saved.workspaces)
@@ -144,8 +149,27 @@ export function loadSettings(data: unknown): NeonSettings {
       : [],
     rootFolder: text("rootFolder", DEFAULT_SETTINGS.rootFolder),
     attachmentsFolder: text("attachmentsFolder", DEFAULT_SETTINGS.attachmentsFolder),
-    connectedFolder: typeof saved.connectedFolder === "string" ? saved.connectedFolder : null,
+    connectedFolder,
+    // A folder connected before the server was recorded was connected for the server saved.
+    connectedServer:
+      typeof saved.connectedServer === "string"
+        ? saved.connectedServer
+        : connectedFolder === null
+          ? null
+          : serverUrl,
   };
+}
+
+/**
+ * Whether the vault's root folder is connected: checked empty when it was connected, in this
+ * folder and for this server. Pages of another server, or in another folder, need an empty
+ * folder again, so they never mix with notes their server does not know.
+ */
+export function folderConnected(settings: NeonSettings): boolean {
+  return (
+    settings.connectedFolder === settings.rootFolder &&
+    settings.connectedServer === settings.serverUrl
+  );
 }
 
 /** What is wrong with a server address, or null. Tokens travel over https alone, or to this machine. */
