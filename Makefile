@@ -2,6 +2,8 @@
 # and a POSIX shell.
 
 BUN ?= bun
+# The vault folder make install-check installs the built plugin into; a throwaway one when unset.
+VAULT ?=
 
 .DEFAULT_GOAL := help
 
@@ -48,6 +50,10 @@ fmt-check: ## Fail if a file needs formatting
 .PHONY: test
 test: ## Run the tests
 	$(BUN) run test
+
+.PHONY: install-check
+install-check: build ## Install the built plugin into VAULT, or a throwaway vault folder, and check that it loads
+	$(BUN) scripts/install-check.ts $(VAULT)
 
 ## Corpus
 

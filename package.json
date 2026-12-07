@@ -17,7 +17,8 @@
     "test": "vitest run",
     "check": "bun run typecheck && bun run lint && bun run format:check && bun run test",
     "sync-corpus": "bun scripts/sync-corpus.ts",
-    "corpus": "bun scripts/corpus-cases.ts"
+    "corpus": "bun scripts/corpus-cases.ts",
+    "install-check": "bun scripts/install-check.ts"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
