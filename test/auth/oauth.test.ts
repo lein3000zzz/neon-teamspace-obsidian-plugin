@@ -275,6 +275,41 @@ describe("OAuthClient", () => {
     expect(server.received.some((request) => request.path === "/api/v1/oauth/token")).toBe(false);
   });
 
+  it("refuses a callback without iss from a server that names itself in every one", async () => {
+    const naming = authServer({
+      "/.well-known/oauth-authorization-server": () => ({
+        status: 200,
+        json: { ...METADATA, authorization_response_iss_parameter_supported: true },
+      }),
+    });
+    const client = new OAuthClient(BASE, naming.http, memoryStore());
+    const { pending } = await client.authorize(PROTOCOL_REDIRECT);
+    await expect(
+      client.complete(pending, { code: "c", state: pending.state }),
+    ).rejects.toMatchObject({ code: "issuer_mismatch" });
+    await expect(
+      client.complete(pending, { error: "access_denied", state: pending.state }),
+    ).rejects.toMatchObject({ code: "issuer_mismatch" });
+    expect(naming.received.some((request) => request.path === "/api/v1/oauth/token")).toBe(false);
+    expect(
+      (await client.complete(pending, { code: "c", state: pending.state, iss: BASE })).accessToken,
+    ).toBe("nwo_access");
+    for (const supported of [false, undefined]) {
+      const quiet = authServer({
+        "/.well-known/oauth-authorization-server": () => ({
+          status: 200,
+          json: { ...METADATA, authorization_response_iss_parameter_supported: supported },
+        }),
+      });
+      const other = new OAuthClient(BASE, quiet.http, memoryStore());
+      const started = await other.authorize(PROTOCOL_REDIRECT);
+      expect(
+        (await other.complete(started.pending, { code: "c", state: started.pending.state }))
+          .accessToken,
+      ).toBe("nwo_access");
+    }
+  });
+
   it("reports the server's refusal of a code", async () => {
     const server = authServer({
       "/api/v1/oauth/token": () => ({

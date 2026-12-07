@@ -34,6 +34,8 @@ export interface ServerMetadata {
   registration_endpoint?: string | null;
   revocation_endpoint?: string | null;
   code_challenge_methods_supported?: string[];
+  /** Whether the server names itself in `iss` on every redirect back (RFC 9207). */
+  authorization_response_iss_parameter_supported?: boolean;
 }
 
 export interface OAuthTokens {
@@ -67,6 +69,8 @@ export interface PendingAuthorization {
   tokenEndpoint: string;
   resource: string;
   startedAt: number;
+  /** Whether the server said it names itself in the redirect back, so one without `iss` is refused. */
+  issRequired: boolean;
 }
 
 export class OAuthError extends Error {
@@ -243,6 +247,7 @@ export class OAuthClient implements Credentials {
         tokenEndpoint: metadata.token_endpoint,
         resource: this.resourceOf(metadata),
         startedAt: this.now(),
+        issRequired: metadata.authorization_response_iss_parameter_supported === true,
       },
     };
   }
@@ -261,7 +266,8 @@ export class OAuthClient implements Credentials {
     if (this.now() - pending.startedAt > SIGN_IN_TIMEOUT) {
       throw new OAuthError("expired", "The sign-in took too long; start it again.");
     }
-    if (params.iss !== undefined && params.iss !== pending.issuer) {
+    // RFC 9207: a server that names itself in every redirect back must have named itself.
+    if (params.iss === undefined ? pending.issRequired : params.iss !== pending.issuer) {
       throw new OAuthError("issuer_mismatch", "The sign-in came back from another server.");
     }
     if (params.error !== undefined) {
