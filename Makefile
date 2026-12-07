@@ -1,0 +1,50 @@
+# The entry point for local work: `make` lists every target. Works with GNU make 3.81 or later
+# and a POSIX shell.
+
+BUN ?= bun
+
+.DEFAULT_GOAL := help
+
+.PHONY: help
+help: ## Show this help
+	@awk 'BEGIN {FS = ":.*## "; print "Usage: make <target>"} /^## / {printf "\n%s\n", substr($$0, 4)} /^[a-zA-Z0-9_-]+:.*## / {printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+
+## Build
+
+.PHONY: install
+install: ## Install the packages bun.lock pins
+	$(BUN) install --frozen-lockfile
+
+.PHONY: build
+build: ## Type-check, then bundle src/main.ts into main.js, minified
+	$(BUN) run build
+
+.PHONY: dev
+dev: ## Rebuild main.js, with a source map, whenever a source file changes
+	$(BUN) run dev
+
+## Checks
+
+.PHONY: check
+check: ## Type-check, lint, check formatting and test: what CI runs before it builds
+	$(BUN) run check
+
+.PHONY: typecheck
+typecheck: ## Type-check the plugin, the tests and the scripts
+	$(BUN) run typecheck
+
+.PHONY: lint
+lint: ## Lint with Obsidian's rules, warnings as errors
+	$(BUN) run lint
+
+.PHONY: fmt
+fmt: ## Format every file Prettier knows
+	$(BUN) run format
+
+.PHONY: fmt-check
+fmt-check: ## Fail if a file needs formatting
+	$(BUN) run format:check
+
+.PHONY: test
+test: ## Run the tests
+	$(BUN) run test
