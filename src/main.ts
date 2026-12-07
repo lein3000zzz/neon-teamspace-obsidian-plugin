@@ -14,6 +14,11 @@ import { PluginStore } from "./store";
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
 
+/** The desktop app's window, which Electron gives Node's `require`. */
+interface NodeWindow {
+  require(id: string): unknown;
+}
+
 const timers = {
   setTimeout: (callback: () => void, ms: number): number => window.setTimeout(callback, ms),
   clearTimeout: (id: number): void => window.clearTimeout(id),
@@ -144,8 +149,11 @@ export default class NeonTeamspacePlugin extends Plugin {
   private async redirect(): Promise<Redirect> {
     if (this.store.settings.returnRoute === "loopback" && Platform.isDesktopApp) {
       // The desktop app runs on Electron, whose window loads Node's modules; mobile has none.
-      const load = (window as unknown as { require?: (id: string) => unknown }).require;
-      if (load !== undefined) return loopbackRedirect(load("http") as HttpServerModule, timers);
+      // The call reads window.require itself, for the lint to see what it loads and its guard.
+      if (typeof (window as unknown as { require?: unknown }).require === "function") {
+        const http = (window as unknown as NodeWindow).require("http") as HttpServerModule;
+        return loopbackRedirect(http, timers);
+      }
     }
     return this.callbacks.redirect();
   }
