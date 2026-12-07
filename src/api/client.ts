@@ -12,6 +12,7 @@ import type {
   EditPage,
   EditedPage,
   FileKind,
+  ListedPage,
   Page,
   PageMarkdown,
   Place,
@@ -20,6 +21,7 @@ import type {
   TreePage,
   UploadedFile,
   WhoAmI,
+  WorkspacePages,
   WorkspaceSummary,
 } from "./types";
 
@@ -156,6 +158,39 @@ export class NeonClient {
   /** A teamspace's whole page tree, every part of it, parents before their children. */
   teamspacePages(teamspaceId: string): Promise<TreePage[]> {
     return this.tree(`/api/v1/teamspaces/${encodeURIComponent(teamspaceId)}/pages`);
+  }
+
+  /**
+   * Every page of a workspace the caller sees, the trashed ones included, or with
+   * `changedSince`, a listing's cursor, those changed since it began; every part read.
+   * Neon 0.2.3 and later.
+   */
+  async workspacePages(
+    workspaceId: string,
+    options: { changedSince?: string; rows?: boolean } = {},
+  ): Promise<WorkspacePages> {
+    const path = `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pages`;
+    const pages: ListedPage[] = [];
+    const read = (after: string | undefined) =>
+      this.json<{ pages: ListedPage[]; next?: string | null; cursor: string; complete: boolean }>(
+        "GET",
+        path,
+        {
+          query: {
+            limit: TREE_PAGE,
+            after,
+            changed_since: options.changedSince,
+            rows: options.rows === true ? true : undefined,
+          },
+        },
+      );
+    let part = await read(undefined);
+    pages.push(...part.pages);
+    while (part.next !== undefined && part.next !== null) {
+      part = await read(part.next);
+      pages.push(...part.pages);
+    }
+    return { pages, cursor: part.cursor, complete: part.complete };
   }
 
   /** The caller's private pages in a workspace, every part of the tree. */

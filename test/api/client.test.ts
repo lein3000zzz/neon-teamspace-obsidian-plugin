@@ -72,6 +72,48 @@ describe("NeonClient", () => {
     expect(received[2]!.path).toBe("/api/v1/workspaces/w/private-pages");
   });
 
+  it("lists a workspace's pages part by part, with the cursor for the next listing", async () => {
+    const { api, received } = client((request) =>
+      request.query.get("after") === null
+        ? {
+            status: 200,
+            json: {
+              pages: [{ id: "a", content_seq: 1 }],
+              next: "n1",
+              cursor: "c9",
+              complete: true,
+            },
+          }
+        : {
+            status: 200,
+            json: {
+              pages: [{ id: "b", content_seq: 0 }],
+              next: null,
+              cursor: "c9",
+              complete: true,
+            },
+          },
+    );
+    const listing = await api.workspacePages("w", { changedSince: "c1", rows: true });
+    expect(listing).toEqual({
+      pages: [
+        { id: "a", content_seq: 1 },
+        { id: "b", content_seq: 0 },
+      ],
+      cursor: "c9",
+      complete: true,
+    });
+    expect(received[0]!.path).toBe("/api/v1/workspaces/w/pages");
+    expect(Object.fromEntries(received[0]!.query)).toEqual({
+      limit: "1000",
+      changed_since: "c1",
+      rows: "true",
+    });
+    expect(received[1]!.query.get("after")).toBe("n1");
+    await api.workspacePages("w");
+    expect(Object.fromEntries(received[2]!.query)).toEqual({ limit: "1000" });
+  });
+
   it("reads and edits a page's markdown", async () => {
     const { api, received } = client((request) =>
       request.method === "GET"
@@ -79,7 +121,16 @@ describe("NeonClient", () => {
             status: 200,
             json: { page: { id: "p" }, markdown: "<!-- block a -->\nText\n", revision: "r1" },
           }
-        : { status: 200, json: { page: { id: "p" }, results: [], revision: "r2", markdown: "x" } },
+        : {
+            status: 200,
+            json: {
+              page: { id: "p" },
+              results: [],
+              revision: "r2",
+              markdown: "x",
+              markdown_revision: "r2",
+            },
+          },
     );
     expect((await api.pageMarkdown("p")).revision).toBe("r1");
     const edited = await api.editMarkdown("p", {
@@ -87,6 +138,7 @@ describe("NeonClient", () => {
       client_ref: "ref-1",
     });
     expect(edited.revision).toBe("r2");
+    expect(edited.markdown_revision).toBe("r2");
     expect(received[1]).toMatchObject({ method: "PATCH", path: "/api/v1/pages/p/markdown" });
     expect(received[1]!.headers["Content-Type"]).toBe("application/json");
     expect(received[1]!.json).toEqual({

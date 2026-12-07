@@ -111,9 +111,41 @@ export interface EditResult {
 export interface EditedPage {
   page: Page;
   results: EditResult[];
+  /** The revision after the edit, when it was made on its `base`; null otherwise. */
   revision?: string | null;
   /** From Neon 0.2.3: the page's markdown after the edit, block-id lines included. */
-  markdown?: string | null;
+  markdown?: string;
+  /** From Neon 0.2.3: the revision of `markdown`, which the next edit may name as its base. */
+  markdown_revision?: string;
+}
+
+/** A page of a workspace's listing, for a client that keeps a copy of the workspace. */
+export interface ListedPage {
+  id: string;
+  kind: PageKind;
+  parent_id?: string | null;
+  teamspace_id?: string | null;
+  owner_id?: string | null;
+  /** Its key among its siblings, which sort by it, byte by byte. */
+  position: string;
+  title: string;
+  icon?: string | null;
+  access: PageAccess;
+  /** When its title, icon, cover, style or place last changed. */
+  updated_at: string;
+  /** The number of its content's latest change, which grows whenever the content changes. */
+  content_seq: number;
+  /** Set while it is in the trash. */
+  trashed_at?: string | null;
+}
+
+/** A whole listing of a workspace's pages, every part of it read. */
+export interface WorkspacePages {
+  pages: ListedPage[];
+  /** What to pass as `changedSince` to a later listing. */
+  cursor: string;
+  /** Whether every page the caller may see is listed, so one missing is out of their reach. */
+  complete: boolean;
 }
 
 /** Where a new page goes: under a page, at the top of a teamspace, or among private pages. */
