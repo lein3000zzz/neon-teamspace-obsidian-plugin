@@ -239,9 +239,21 @@ export class NeonClient {
     return this.json("GET", `/api/v1/databases/${encodeURIComponent(databaseId)}`);
   }
 
-  /** Sets a row's values by property id; null clears one. */
-  updateRow(rowId: string, values: Record<string, unknown>): Promise<unknown> {
-    return this.json("PATCH", `/api/v1/rows/${encodeURIComponent(rowId)}`, { json: { values } });
+  /**
+   * Sets a row's values by property id; null clears one. With `expect`, each property's etag
+   * as it was read (Neon 0.2.3): one that changed since is refused with `property_conflict`,
+   * and with `partial` the others are set anyway.
+   */
+  updateRow(
+    rowId: string,
+    values: Record<string, unknown>,
+    check: { expect?: Record<string, string>; partial?: boolean } = {},
+  ): Promise<unknown> {
+    const json: Record<string, unknown> = { values };
+    if (check.expect !== undefined && Object.keys(check.expect).length > 0)
+      json.expect = check.expect;
+    if (check.partial === true) json.partial = true;
+    return this.json("PATCH", `/api/v1/rows/${encodeURIComponent(rowId)}`, { json });
   }
 
   /** Uploads a file to a page, as an attachment of the kind given. */

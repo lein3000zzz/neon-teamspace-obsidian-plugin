@@ -178,15 +178,23 @@ describe("NeonClient", () => {
     expect(received[3]!.json).toEqual({ private: true });
   });
 
-  it("reads a database and sets a row's values", async () => {
+  it("reads a database and sets a row's values, with their checks", async () => {
     const { api, received } = client(() => ({
       status: 200,
       json: { page: { id: "d" }, properties: [], views: [] },
     }));
     await api.database("d");
     await api.updateRow("r", { p1: "o3", p2: null });
+    await api.updateRow("r", { p1: "o3" }, { expect: { p1: "e1" }, partial: true });
+    await api.updateRow("r", { p1: "o3" }, { expect: {} });
     expect(received[1]).toMatchObject({ method: "PATCH", path: "/api/v1/rows/r" });
     expect(received[1]!.json).toEqual({ values: { p1: "o3", p2: null } });
+    expect(received[2]!.json).toEqual({
+      values: { p1: "o3" },
+      expect: { p1: "e1" },
+      partial: true,
+    });
+    expect(received[3]!.json).toEqual({ values: { p1: "o3" } });
   });
 
   it("uploads a file as a multipart form, and downloads one", async () => {
