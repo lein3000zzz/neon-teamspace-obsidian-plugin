@@ -147,6 +147,43 @@ describe("NeonClient", () => {
     });
   });
 
+  it("reads what a merge changed, moved and found changed apart", async () => {
+    const { api } = client(() => ({
+      status: 200,
+      json: {
+        page: { id: "p" },
+        results: [
+          {
+            added: ["n"],
+            removed: 0,
+            removed_ids: [],
+            replaced: 0,
+            changed: ["a"],
+            moved: ["b"],
+            conflicts: [
+              { kind: "changed", block_id: "c", copy_id: "c2", thread_id: "t" },
+              { kind: "deleted_in_copy", block_id: "d", copy_id: null, thread_id: null },
+            ],
+          },
+        ],
+        revision: "r3",
+        markdown: "<!-- block a -->\nText\n",
+        markdown_revision: "r3",
+      },
+    }));
+    const edited = await api.editMarkdown("p", {
+      operations: [{ op: "merge", base: "old", markdown: "new" }],
+    });
+    const [result] = edited.results;
+    expect(result!.changed).toEqual(["a"]);
+    expect(result!.moved).toEqual(["b"]);
+    expect(result!.conflicts!.map((conflict) => [conflict.kind, conflict.thread_id])).toEqual([
+      ["changed", "t"],
+      ["deleted_in_copy", null],
+    ]);
+    expect(result!.conflicts![0]!.copy_id).toBe("c2");
+  });
+
   it("creates, renames, moves, trashes and restores pages", async () => {
     const { api, received } = client(() => ({ status: 200, json: { id: "p" } }));
     await api.createPage(

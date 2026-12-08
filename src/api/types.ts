@@ -101,19 +101,53 @@ export interface EditPage {
   client_ref?: string;
 }
 
+/** How the page and a merged copy changed a block apart. */
+export type MergeConflictKind =
+  /** Both changed it: the page's version stays, the copy's is right after it. */
+  | "changed"
+  /** The copy deleted it and the page changed it: it stays. */
+  | "deleted_in_copy"
+  /** The page deleted it and the copy changed it: the copy's version is back. */
+  | "deleted_in_page";
+
+/** A block a merge found changed in the page and in the copy, each another way. */
+export interface MergeConflict {
+  kind: MergeConflictKind;
+  /** The block flagged: the page's own, or for `deleted_in_page` the copy's version, put back. */
+  block_id: string;
+  /** For `changed`, the copy's version, written right after the page's. */
+  copy_id?: string | null;
+  /** The thread of comments flagging it; null when none could be started. */
+  thread_id?: string | null;
+}
+
 export interface EditResult {
   added: string[];
   removed: number;
   removed_ids: string[];
   replaced: number;
+  /** From Neon 0.2.3: the blocks a merge changed in place, in order; empty for other operations. */
+  changed?: string[];
+  /** From Neon 0.2.3: the blocks a merge moved, in order; empty for other operations. */
+  moved?: string[];
+  /** From Neon 0.2.3: the blocks a merge found changed apart, in order; empty for others. */
+  conflicts?: MergeConflict[];
 }
 
 export interface EditedPage {
   page: Page;
   results: EditResult[];
-  /** The revision after the edit, when it was made on its `base`; null otherwise. */
+  /**
+   * The revision after the edit, when it was made on its `base` or was a merge; null
+   * otherwise, as the page may hold changes the caller has not read.
+   */
   revision?: string | null;
-  /** From Neon 0.2.3: the page's markdown after the edit, block-id lines included. */
+  /**
+   * From Neon 0.2.3: the page's markdown after the edit, block-id lines included; after a
+   * merge, what the copy now holds and the base of its next merge. An edit sent again with
+   * its `client_ref` answers with the page as it is then: keep this with `markdown_revision`,
+   * not with `revision`, which is the first answer's.
+   */
   markdown?: string;
   /** From Neon 0.2.3: the revision of `markdown`, which the next edit may name as its base. */
   markdown_revision?: string;
