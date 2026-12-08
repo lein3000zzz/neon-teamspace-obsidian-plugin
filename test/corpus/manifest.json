@@ -44,7 +44,7 @@
     },
     {
       "name": "callouts",
-      "about": "Callouts and highlights, which dialect 1 holds as text.",
+      "about": "Callouts and highlights, which dialect 1 holds as text, and links in a callout's title, which dialect 2 holds as text.",
       "lineBreaks": "hard",
       "unchanged": [
         1,

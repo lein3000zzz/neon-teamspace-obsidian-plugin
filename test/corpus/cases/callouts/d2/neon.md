@@ -18,3 +18,10 @@
 
 <!-- block 0193a5b2-0000-7000-8000-000000000006 -->
 > A plain quote, not a callout.
+
+<!-- block 0193a5b2-0000-7000-8000-000000000007 -->
+> [!info] See [[Roadmap]], [[Roadmap|the plan]] and ![[Roadmap]]
+> A title keeps its wikilinks and embeds as they are written.
+
+<!-- block 0193a5b2-0000-7000-8000-000000000008 -->
+> [!tip] Read [[Quarterly report.pdf]] and $e^{i\pi}$

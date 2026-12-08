@@ -38,6 +38,11 @@ export interface InlineContext {
   lineStart: boolean;
   /** In no quote or list item, so a lone image is a block of its own. */
   topLevel: boolean;
+  /**
+   * A callout's first line, in dialect 2: `[!kind]`, then the title, which Neon keeps as plain
+   * text, so its wikilinks, embeds and links stay as they are written.
+   */
+  calloutTitle: boolean;
 }
 
 type Direction = "pull" | "push";
@@ -346,7 +351,7 @@ export function pullInline(content: string, context: InlineContext, options: Cod
   const list = pieces(content);
   const rewrite = new Rewrite(list);
   list.forEach((piece, index) => {
-    if (piece.kind === "link") {
+    if (piece.kind === "link" && !context.calloutTitle) {
       rewrite.replace(
         index,
         index + 1,
@@ -354,7 +359,8 @@ export function pullInline(content: string, context: InlineContext, options: Cod
       );
     }
   });
-  if (options.dialect >= 2) {
+  // A callout's title is plain text in Neon: what looks like an embed there is its text.
+  if (options.dialect >= 2 && !context.calloutTitle) {
     for (let index = 0; index < list.length; index += 1) {
       const embed = findNeonEmbed(list, index);
       if (!embed || !rewrite.free(index, embed.end)) continue;
@@ -497,6 +503,7 @@ export function pullLinks(content: string, options: CodecOptions): string {
     quote: false,
     lineStart: false,
     topLevel: false,
+    calloutTitle: false,
   };
   return pieces(content)
     .map((piece) =>
@@ -562,8 +569,14 @@ export function pushInline(content: string, context: InlineContext, options: Cod
   const escape = (text: string): string =>
     escapeText(text, { cell: context.table, heading: context.heading, dialect: options.dialect });
   const cell = (raw: string): string => (context.table ? raw.replace(/\\\|/g, "|") : raw);
+  // A callout's title is plain text in Neon, which reads a mention or a link there as its
+  // label alone: its links, wikilinks and embeds go as they are written, and come back so.
+  const title = context.calloutTitle;
   list.forEach((piece, index) => {
-    if (piece.kind === "link") rewrite.replace(index, index + 1, pushLink(piece, options));
+    if (piece.kind === "link") {
+      if (title) rewrite.keep(index, index + 1);
+      else rewrite.replace(index, index + 1, pushLink(piece, options));
+    }
     if (piece.kind === "opaque" && piece.tag !== undefined && !neonTags(options).has(piece.tag)) {
       rewrite.replace(index, index + 1, escape(piece.raw));
     }
@@ -589,7 +602,7 @@ export function pushInline(content: string, context: InlineContext, options: Cod
     if (!rewrite.free(start, link.end)) continue;
     const inner = cell(rawOf(list, link.innerStart, link.innerEnd));
     const lone = context.topLevel && alone(list, start, link.end);
-    const pushed = pushWikilink(inner, embed, lone, context, options);
+    const pushed = title ? null : pushWikilink(inner, embed, lone, context, options);
     if (pushed === null) rewrite.keep(start, link.end);
     else rewrite.replace(start, link.end, pushed);
     index = link.end - 1;

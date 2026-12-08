@@ -222,6 +222,30 @@ describe("Obsidian syntax Neon holds as text", () => {
     both("==highlight== here\n", "==highlight== here\n", d2);
   });
 
+  it("sends a callout's title as it is written in dialect 2, which holds it as plain text", () => {
+    const header =
+      "> [!info] See [[Roadmap]], [[Roadmap|the plan]], ![[Roadmap]], [[Quarterly report.pdf]]" +
+      " and $e^{i\\pi}$\n";
+    const note = `${header}> [[Roadmap]] in its text\n`;
+    expect(toNeon(note, d2)).toBe(`${header}> @[Roadmap](page:${ROADMAP}) in its text\n`);
+    expect(toNote(toNeon(note, d2), d2)).toBe(note);
+    // A markdown link, which Neon would cut to its label, goes as it is too.
+    const linked = "> [!tip]- [the report](Quarterly%20report.pdf)\n";
+    expect(toNeon(linked, d2)).toBe(linked);
+    // Text in a title that reads as an embed is its text.
+    const embed = `> [!note] !\\[\\[Roadmap\\]\\]{page:${ROADMAP}}\n`;
+    both(embed, embed, d2);
+  });
+
+  it("reads `[!kind]` as a callout's title only on the first line of its quote", () => {
+    expect(toNeon("> [!note] A\n>\n> [!tip] [[Roadmap]]\n", d2)).toBe(
+      `> [!note] A\n>\n> [!tip] @[Roadmap](page:${ROADMAP})\n`,
+    );
+    expect(toNeon("> [!note] [[Roadmap]]\n> > [!tip] [[Roadmap]]\n", d2)).toBe(
+      "> [!note] [[Roadmap]]\n> > [!tip] [[Roadmap]]\n",
+    );
+  });
+
   it("keeps text Neon holds that Obsidian would hide as a comment", () => {
     both("100%% sure\n", "100%&#37; sure\n");
     both("a \\%% b %%% c\n", "a \\%&#37; b %&#37;% c\n");

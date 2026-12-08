@@ -19,13 +19,16 @@ function hardBreak(content: string): boolean {
   return run !== null && run[0].length % 2 === 1;
 }
 
-function context(line: Line): InlineContext {
+/** Where the line at `index` stands, for the inline transforms. */
+function context(placed: readonly Line[], index: number, options: CodecOptions): InlineContext {
+  const line = placed[index]!;
   return {
     heading: line.kind === "heading",
     table: line.kind === "table",
     quote: line.quote > 0,
     lineStart: line.kind === "text",
     topLevel: line.prefix === "",
+    calloutTitle: calloutTitle(placed, index, options),
   };
 }
 
@@ -34,6 +37,20 @@ const CALLOUT = /^\[![\p{L}\p{N}_-]+\][+-]?(?:[ \t]|$)/u;
 
 function calloutHeader(line: Line | undefined): boolean {
   return line !== undefined && line.kind === "text" && line.quote > 0 && CALLOUT.test(line.content);
+}
+
+/**
+ * Whether the line at `index` opens a callout, in dialect 2: `[!kind]` on the first line of
+ * its quote. Further down a quote, after a line of the quote, it is text.
+ */
+function calloutTitle(placed: readonly Line[], index: number, options: CodecOptions): boolean {
+  const line = placed[index];
+  const before = placed[index - 1];
+  return (
+    options.dialect >= 2 &&
+    calloutHeader(line) &&
+    (before === undefined || before.quote < line!.quote)
+  );
 }
 
 const TOGGLE = /^:::toggle /;
@@ -58,6 +75,7 @@ function extension(
     quote: false,
     lineStart: hashes === "",
     topLevel: false,
+    calloutTitle: false,
   };
   return `:::toggle ${hashes}${inline(title.slice(hashes.length), context, options)}`;
 }
@@ -108,7 +126,7 @@ export function pullBody(body: string, options: CodecOptions): string {
       case "text":
       case "heading":
       case "table": {
-        let content = pullInline(line.content, context(line), options);
+        let content = pullInline(line.content, context(placed, index, options), options);
         // A push ends a callout's first line in a hard break for dialect 1, whatever the setting.
         const header = options.dialect === 1 && line.quote > 0 && CALLOUT.test(content);
         if (
@@ -186,16 +204,16 @@ export function pushBody(body: string, options: CodecOptions): string {
       case "text":
       case "heading":
       case "table": {
-        let content = pushInline(showCommentMarks(line.content), context(line), options);
+        const inline = context(placed, index, options);
+        let content = pushInline(showCommentMarks(line.content), inline, options);
         const next = placed[index + 1];
-        const header = calloutHeader(line);
         const breaks =
           line.kind === "text" &&
           continues(line, next) &&
           !math.has(index + 1) &&
           (options.dialect === 1
-            ? options.lineBreaks === "hard" || header
-            : options.lineBreaks === "hard" && !header);
+            ? options.lineBreaks === "hard" || calloutHeader(line)
+            : options.lineBreaks === "hard" && !inline.calloutTitle);
         if (breaks && !hardBreak(content)) content = `${content.replace(/[ \t]+$/, "")}\\`;
         out[index] = line.prefix + content + line.suffix;
         break;
