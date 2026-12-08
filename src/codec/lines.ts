@@ -216,11 +216,12 @@ export function render(line: Line): string {
 
 /**
  * Whether `next` continues the paragraph `line` is text of, so the line ending between them is
- * a soft line break: both are text, `next` opens no list item, and it is in no more quotes.
+ * a soft line break: both are text, `next` opens no list item, and it is in no more quotes. A
+ * list item with nothing after its marker holds no paragraph yet: the line after it starts one.
  */
 export function continues(line: Line | undefined, next: Line | undefined): boolean {
   if (!line || !next) return false;
   if (line.kind !== "text" || next.kind !== "text") return false;
-  if (next.item) return false;
+  if (next.item || line.content.trim() === "") return false;
   return next.quote <= line.quote;
 }

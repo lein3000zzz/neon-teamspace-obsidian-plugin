@@ -369,6 +369,13 @@ describe("line breaks", () => {
   it("turn two trailing spaces into Neon's hard break", () => {
     expect(toNeon("one  \ntwo\n")).toBe("one\\\ntwo\n");
   });
+
+  it("leave a list item with nothing after its marker a list item, whose text follows", () => {
+    expect(toNeon("-\n  text\n")).toBe("-\n  text\n");
+    expect(toNeon("- [ ]\n  text\n", d2)).toBe("- [ ]\n  text\n");
+    // As Neon writes an empty item holding an embed.
+    both(`-\n  ![[Roadmap]]{page:${ROADMAP}}\n`, "-\n  ![[Roadmap]]\n", d2);
+  });
 });
 
 describe("pull and push", () => {

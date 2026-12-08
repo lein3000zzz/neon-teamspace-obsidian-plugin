@@ -84,4 +84,13 @@ describe("continues", () => {
       false,
     ]);
   });
+
+  it("starts a paragraph after a list item with nothing after its marker", () => {
+    const lines = classify(["-", "  a", "- [ ]", "  b", "- c", "  d"]);
+    expect([0, 2, 4].map((at) => continues(lines[at], lines[at + 1]))).toEqual([
+      false,
+      false,
+      true,
+    ]);
+  });
 });
