@@ -1,0 +1,44 @@
+# A throwaway Neon Teamspace for the integration test: Postgres, the server and its web origin
+# on a port of this machine's loopback, from images built from a Neon checkout with
+# `make e2e-images`. scripts/integration.ts starts it under a project name of its own, with a
+# fresh password and keys, and removes it, its volumes too, afterwards.
+services:
+  postgres:
+    image: postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+    environment:
+      POSTGRES_USER: neon
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: neon
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U neon -d neon"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+
+  server:
+    image: ${NEON_SERVER_IMAGE:?set NEON_SERVER_IMAGE}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      NEON_DATABASE__URL: postgres://neon:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}@postgres:5432/neon
+      NEON_SERVER__TRUSTED_PROXIES: 10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7
+      NEON_SERVER__PUBLIC_URL: http://127.0.0.1:${NEON_PORT:?set NEON_PORT}
+      NEON_ADMIN__EMAIL: ${NEON_ADMIN_EMAIL:?set NEON_ADMIN_EMAIL}
+      NEON_ADMIN__PASSWORD: ${NEON_ADMIN_PASSWORD:?set NEON_ADMIN_PASSWORD}
+      NEON_SECRETS__KEYS: ${NEON_SECRET_KEYS:?set NEON_SECRET_KEYS}
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/neon", "health"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+
+  web:
+    image: ${NEON_WEB_IMAGE:?set NEON_WEB_IMAGE}
+    depends_on:
+      server:
+        condition: service_healthy
+    environment:
+      NEON_DOMAIN: ":80"
+    ports:
+      - "127.0.0.1:${NEON_PORT:?set NEON_PORT}:80"

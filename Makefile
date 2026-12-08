@@ -55,6 +55,10 @@ test: ## Run the tests
 install-check: build ## Install the built plugin into VAULT, or a throwaway vault folder, and check that it loads
 	$(BUN) scripts/install-check.ts $(VAULT)
 
+.PHONY: integration
+integration: ## Sync two vaults with a throwaway Neon, from the images NEON_SERVER_IMAGE and NEON_WEB_IMAGE name, then remove it
+	$(BUN) scripts/integration.ts
+
 ## Corpus
 
 .PHONY: sync-corpus
