@@ -43,6 +43,12 @@ export interface InlineContext {
    * text, so its wikilinks, embeds and links stay as they are written.
    */
   calloutTitle: boolean;
+  /**
+   * A paragraph of its one line, where Neon reads one: at the top level, under a list item
+   * or a toggle, or in a callout past its first paragraph. Neon reads an embed alone there,
+   * written as Obsidian writes it, as an embed of whichever page has its title.
+   */
+  paragraph: boolean;
 }
 
 type Direction = "pull" | "push";
@@ -552,6 +558,7 @@ export function pullLinks(content: string, options: CodecOptions): string {
     lineStart: false,
     topLevel: false,
     calloutTitle: false,
+    paragraph: false,
   };
   return pieces(content)
     .map((piece) =>
@@ -606,6 +613,9 @@ function pushWikilink(
   // kept. Dialect 1 holds every wikilink as text.
   const bang = embed ? "!" : "";
   if (dialect >= 2) {
+    // Alone in a paragraph, an embed of no synced page would embed whichever page of its
+    // title Neon holds, its alias lost: it goes as text, escaped, as Neon reads such text.
+    if (embed && alone && context.paragraph) return escapeText(`![[${inner}]]`, { dialect });
     if (!context.table || !inner.includes("|")) return null;
     if (!/[[\]]/.test(inner)) return `${bang}\\[[${escapeText(inner, { cell: true, dialect })}]\\]`;
   }

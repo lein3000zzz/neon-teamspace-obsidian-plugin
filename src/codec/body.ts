@@ -44,7 +44,24 @@ function context(
     lineStart: line.kind === "text" && !inMath.has(index - 1),
     topLevel: line.prefix === "",
     calloutTitle: calloutTitle(placed, index, options),
+    paragraph: paragraph(placed, index),
   };
+}
+
+/**
+ * Whether the line at `index` is a paragraph of its own where Neon reads one: text in no list
+ * item's first line, neither going on from the line before nor into the next, at the top
+ * level, under a list item or a toggle, or in a callout past its first paragraph. A plain
+ * quote's text is no paragraph to Neon.
+ */
+function paragraph(placed: readonly Line[], index: number): boolean {
+  const line = placed[index]!;
+  if (line.kind !== "text" || line.item) return false;
+  if (continues(placed[index - 1], line) || continues(line, placed[index + 1])) return false;
+  if (line.quote === 0) return true;
+  let first = index;
+  while (first > 0 && placed[first - 1]!.quote >= line.quote) first -= 1;
+  return first < index && placed[first]!.quote === line.quote && calloutHeader(placed[first]);
 }
 
 const QUOTE_PREFIX = /^(?:[ \t]{0,3}>[ \t]?)*[ \t]*/;
@@ -91,6 +108,7 @@ function extension(
     lineStart: hashes === "",
     topLevel: false,
     calloutTitle: false,
+    paragraph: false,
   };
   return `:::toggle ${hashes}${inline(title.slice(hashes.length), context, options)}`;
 }

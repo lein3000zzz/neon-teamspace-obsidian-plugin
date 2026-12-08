@@ -153,8 +153,30 @@ describe("embeds", () => {
     );
   });
 
-  it("leave an embed with an alias as it is, which dialect 2 has no form for", () => {
-    both("![[Roadmap|the plan]]\n", "![[Roadmap|the plan]]\n", d2);
+  it("send an embed alone in a paragraph that names no synced page as text, escaped", () => {
+    // Neon would embed whichever page of the title it holds, the alias lost; it writes the
+    // text back unescaped, as Obsidian has it, and the next push escapes it again.
+    for (const embed of ["![[Personal journal]]", "![[Roadmap|the plan]]", "![[Roadmap#Goals]]"]) {
+      const escaped = `${embed.replace(/[[\]]/g, "\\$&")}\n`;
+      expect(toNeon(`${embed}\n`, d2)).toBe(escaped);
+      expect(toNote(`${embed}\n`, d2)).toBe(`${embed}\n`);
+      expect(toNeon(`- a\n\n  ${embed}\n`, d2)).toBe(`- a\n\n  ${escaped}`);
+      expect(toNeon(`> [!note] A\n>\n> ${embed}\n`, d2)).toBe(`> [!note] A\n>\n> ${escaped}`);
+    }
+    // Where Neon reads no paragraph of it alone, it goes as it is written.
+    for (const note of [
+      "- ![[Personal journal]]\n",
+      "> ![[Personal journal]]\n",
+      "> [!note] A\n> ![[Personal journal]]\n",
+      "text\n![[Personal journal]]\n",
+      "![[Personal journal]]\ntext\n",
+      "a ![[Personal journal]]\n",
+    ]) {
+      expect(toNeon(note, d2).replace(/\\\n/g, "\n")).toBe(note);
+    }
+    // An embed a pull kept with its id, of a page the vault does not hold, goes back as it is.
+    const kept = "![[Gone]]{page:0193a5b2-0000-7000-8000-0000000000cc}\n";
+    expect(toNeon(kept, d2)).toBe(kept);
   });
 
   it("leave an embed of a page the vault does not hold as Neon wrote it", () => {

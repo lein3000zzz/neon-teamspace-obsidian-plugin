@@ -87,6 +87,14 @@ function upstreamCorpus(dir: string): { dialect: Dialect; files: string[] } {
   return { dialect, files };
 }
 
+/**
+ * Markdown with each embed that is a paragraph alone, as a push escapes it, unescaped: Neon
+ * writes such text as Obsidian has it, and a push escapes it again, so that Neon embeds no page
+ * the note did not.
+ */
+const loneEmbedsUnescaped = (markdown: string): string =>
+  markdown.replace(/^([ \t>]*)!\\\[\\\[([^\n]*?)\\\]\\\]$/gm, "$1![[$2]]");
+
 const upstream = join(root, "upstream");
 const corpus = upstreamCorpus(upstream);
 
@@ -104,9 +112,8 @@ describe.skipIf(corpus.files.length === 0)(
             lineBreaks,
           };
           const pulled = pull({ ...options, markdown });
-          expect(push({ ...options, note: pulled.note, base: markdown }).markdown).toBe(
-            stripBlockIds(markdown).body,
-          );
+          const pushed = push({ ...options, note: pulled.note, base: markdown }).markdown;
+          expect(loneEmbedsUnescaped(pushed)).toBe(stripBlockIds(markdown).body);
           expect(withBlockIds(pulled.body, pulled.ids)).toBe(markdown);
         });
       }
