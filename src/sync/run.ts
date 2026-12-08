@@ -52,6 +52,7 @@ import {
   nameOf,
   parentOf,
   safeFileName,
+  safeName,
   stemOf,
   titleFromName,
   within,
@@ -659,6 +660,8 @@ export class Run {
     for (const record of records()) {
       const remote = workspace.pages[record.id];
       if (remote === undefined || record.path === record.syncedPath) continue;
+      // A note gone since is on the ask list, or deleted: there is nothing to rename.
+      if (!this.notes.has(record.id)) continue;
       const local = this.placeOf(record.path, record);
       if (local === null) {
         // Somewhere no page can be, such as a renamed space's folder: Neon's place stands.
@@ -666,12 +669,24 @@ export class Run {
         continue;
       }
       if (local.parent === null) {
-        // Into a folder whose page the push makes first: the move waits for it.
-        keep.set(record.id, { parent: null, path: record.path, name: null });
+        // Into a folder whose page the push makes first: the move waits for it. A title Neon
+        // gave the page meanwhile, where the person kept its name, names the note there.
+        const titleHere = local.title !== record.title;
+        let path = record.path;
+        if (this.pulls && !titleHere && remote.title !== record.title) {
+          const named = joinPath(parentOf(record.path), `${safeName(remote.title)}.md`);
+          const free =
+            nameKey(named) === nameKey(record.path) ||
+            (!(await this.ctx.vault.exists(named)) &&
+              !this.unknown.has(named) &&
+              index.pageAt(named) === null);
+          if (free) path = named;
+        }
+        keep.set(record.id, { parent: null, path, name: null });
         if (!this.recordInScope(record)) continue;
         placeChanges.push({
           id: record.id,
-          title: local.title === record.title ? null : local.title,
+          title: titleHere ? local.title : null,
           parent: "folder",
         });
         continue;
@@ -746,13 +761,18 @@ export class Run {
       const order = laid.order.filter(picked);
       await this.moveNotes(order, laid.notes, sending, picked);
       // The notes are where Neon has their pages now: that is the place the next sync compares
-      // a rename or move made here with. One made here and not yet sent keeps the old, and so
-      // does a note this sync leaves alone.
+      // a rename or move made here with. A title or place made here and not yet sent keeps the
+      // old, and so does a note this sync leaves alone.
+      const changes = new Map(placeChanges.map((change) => [change.id, change]));
       for (const record of records()) {
         const remote = workspace.pages[record.id];
-        if (remote === undefined || sending.has(record.id) || !picked(record.id)) continue;
-        if (record.parent !== remote.parent || record.title !== remote.title)
-          index.putPage({ ...record, parent: remote.parent, title: remote.title });
+        if (remote === undefined || !picked(record.id)) continue;
+        const change = changes.get(record.id);
+        const title = change === undefined || change.title === null ? remote.title : record.title;
+        const parent =
+          change === undefined || change.parent === null ? remote.parent : record.parent;
+        if (record.parent !== parent || record.title !== title)
+          index.putPage({ ...record, parent, title });
       }
       await this.pullContent(workspace, order, laid.notes);
       await this.refreshLinks(workspace);
@@ -1013,10 +1033,33 @@ export class Run {
         from,
       });
       left.add(from.slice(0, -3));
+      await this.carryNewNotes(from.slice(0, -3), target.slice(0, -3), notes);
     }
     // The folders notes left, deepest first, once every note moved.
     for (const folder of [...left].sort((a, b) => b.length - a.length))
       await this.dropEmptyFolder(folder);
+  }
+
+  /**
+   * Moves the notes the person made in a page's folder, its sub-pages to be, to the page's new
+   * folder, as Neon moved or renamed it: without them, they would have no page above them. One
+   * whose new place is taken stays.
+   */
+  private async carryNewNotes(from: string, to: string, notes: Map<string, string>): Promise<void> {
+    if (nameKey(from) === nameKey(to)) return;
+    const { vault, own } = this.ctx;
+    const taken = new Set(notes.values());
+    for (const path of [...this.unknown]) {
+      if (!within(path, from) || path === from) continue;
+      const moved = `${to}${path.slice(from.length)}`;
+      if (taken.has(moved) || (await vault.exists(moved))) continue;
+      own.rename(path, moved);
+      await vault.rename(path, moved);
+      this.unknown.delete(path);
+      this.unknown.add(moved);
+      if (this.scope !== null)
+        this.scope = this.scope.map((entry) => (entry === path ? moved : entry));
+    }
   }
 
   /** Trashes a folder the sync made for sub-pages once nothing is left in it. */
@@ -1465,7 +1508,7 @@ export class Run {
         // Neon refused: the note goes back where it was.
         let back = record.syncedPath;
         if ((await vault.exists(back)) || index.pageAt(back) !== null) back = record.path;
-        if (back !== record.path) {
+        if (back !== record.path && (await vault.exists(record.path))) {
           own.rename(record.path, back);
           await vault.rename(record.path, back);
         }

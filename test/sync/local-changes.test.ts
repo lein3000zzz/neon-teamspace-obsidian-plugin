@@ -194,6 +194,32 @@ describe("renames and moves made in the vault", () => {
     expect(h.neon.count("editMarkdown")).toBe(0);
   });
 
+  it("names a note Neon renamed while its move waits for a folder's page, and sends a later rename", async () => {
+    const { h, a } = await twoPages();
+    const local = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Local", "l");
+    h.neon.addPage(h.workspace, { parent_id: local }, "Kid", "k");
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Local/Alpha.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Local/Alpha.md`);
+    await settle();
+    // Neon renames the page, and trashes the one whose folder it went into.
+    h.neon.rename(a, "Alpha in Neon");
+    h.neon.trash(local);
+
+    const first = await h.engine.sync();
+    expect(first.errors).toEqual([]);
+    expect(h.vault.notes()).toContain(`${GENERAL}/Local/Alpha in Neon.md`);
+
+    await h.vault.rename(`${GENERAL}/Local/Alpha in Neon.md`, `${GENERAL}/Mine.md`);
+    h.engine.noteRenamed(`${GENERAL}/Local/Alpha in Neon.md`, `${GENERAL}/Mine.md`);
+    await settle();
+    const second = await h.engine.sync();
+
+    // The later rename is the person's alone, and goes to Neon.
+    expect(second.conflicts).toEqual([]);
+    expect(h.neon.pages.get(a)!.title).toBe("Mine");
+  });
+
   it("stops syncing a note moved out of the root folder, and offers to trash its page", async () => {
     const { h, a } = await twoPages();
     await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");

@@ -153,6 +153,29 @@ describe("pulling", () => {
     expect(h.vault.folders.has("Neon/Acme/General/A")).toBe(false);
   });
 
+  it("takes the notes made in a page's folder along when Neon moves the page", async () => {
+    const h = harness();
+    const { neon, workspace, teamspace } = h;
+    const plan = neon.addPage(workspace, { teamspace_id: teamspace }, "Plan", "p");
+    const other = neon.addPage(workspace, { teamspace_id: teamspace }, "Other", "o");
+    neon.addPage(workspace, { parent_id: plan }, "Step", "s");
+    await h.engine.sync();
+    await h.vault.write("Neon/Acme/General/Plan/New step.md", "Made here\n");
+    neon.move(plan, { parent_id: other });
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Other.md",
+      "Neon/Acme/General/Other/Plan.md",
+      "Neon/Acme/General/Other/Plan/New step.md",
+      "Neon/Acme/General/Other/Plan/Step.md",
+    ]);
+    // It becomes a sub-page of the page it was made under.
+    expect(neon.pageByTitle("New step")!.parentId).toBe(plan);
+  });
+
   it("keeps two pages of one title apart, and a suffix stays until the title changes", async () => {
     const h = harness();
     const { neon, workspace, teamspace } = h;
