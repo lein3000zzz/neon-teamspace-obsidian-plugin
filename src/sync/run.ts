@@ -610,9 +610,10 @@ export class Run {
         continue;
       }
       if (local.parent === record.parent && local.title === record.title) {
-        // Renamed here without a change Neon would see: the name stays as the person gave it.
+        // Renamed here without a change Neon would see: the name stays as the person gave it,
+        // unless Neon renamed or moved the page meanwhile.
         index.putPage({ ...record, syncedPath: record.path });
-        keep.add(record.id);
+        if (remote.parent === record.parent && remote.title === record.title) keep.add(record.id);
       } else if (
         (remote.parent === record.parent && remote.title === record.title) ||
         !this.pulls
@@ -642,6 +643,15 @@ export class Run {
           [...this.unknown].filter((path) => parentOf(path) === folder).map(stemOf),
       });
       await this.moveNotes(laid.order, laid.notes);
+      // The notes are where Neon has their pages now: that is the place the next sync compares
+      // a rename or move made here with. One made here and not yet sent keeps the old.
+      const sending = new Set(placeChanges.map((change) => change.id));
+      for (const record of records()) {
+        const remote = workspace.pages[record.id];
+        if (remote === undefined || sending.has(record.id)) continue;
+        if (record.parent !== remote.parent || record.title !== remote.title)
+          index.putPage({ ...record, parent: remote.parent, title: remote.title });
+      }
       await this.pullContent(workspace, laid.order, laid.notes);
       await this.refreshLinks(workspace);
       await this.ctx.save();

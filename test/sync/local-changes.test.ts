@@ -72,6 +72,22 @@ describe("renames and moves made in the vault", () => {
     expect(h.vault.notes()).toContain(`${GENERAL}/Alpha (3).md`);
   });
 
+  it("sends a rename made after Neon renamed the page", async () => {
+    const { h, a } = await twoPages();
+    h.neon.rename(a, "Alpha in Neon");
+    await h.engine.sync();
+    expect(h.vault.notes()).toContain(`${GENERAL}/Alpha in Neon.md`);
+    await h.vault.rename(`${GENERAL}/Alpha in Neon.md`, `${GENERAL}/Alpha here.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha in Neon.md`, `${GENERAL}/Alpha here.md`);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.pages.get(a)!.title).toBe("Alpha here");
+    expect(h.vault.notes()).toContain(`${GENERAL}/Alpha here.md`);
+  });
+
   it("takes Neon's name when both renamed the page", async () => {
     const { h, a } = await twoPages();
     await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Mine.md`);
@@ -224,6 +240,22 @@ describe("deletes made in the vault", () => {
     // The sub-page follows into the trash at the next sync.
     await h.engine.sync();
     expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`]);
+  });
+
+  it("keeps no record of the vault's changes on a device that does not sync", async () => {
+    const { h } = await twoPages();
+    h.settings.syncs = false;
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+    h.settings.syncs = true;
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.count("trashPage")).toBe(0);
+    expect(result.ask).toEqual([expect.objectContaining({ kind: "missing" })]);
   });
 
   it("asks again, rather than trashing, when the plugin stopped within the grace", async () => {

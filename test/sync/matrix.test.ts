@@ -30,6 +30,8 @@ interface World {
   doomed: Set<string>;
   /** The texts of notes the person deleted. */
   deleted: string[];
+  /** Pages Neon renamed or moved since the last sync. */
+  placed: Set<string>;
   counter: number;
 }
 
@@ -52,6 +54,7 @@ async function remoteStep(world: World): Promise<void> {
     world.written.push(line);
     neon.edit(page.id, `${neon.textOf(page.id)}\n\n${line}`);
   } else if (roll < 0.65) {
+    world.placed.add(page.id);
     neon.rename(page.id, `${page.title.split(" ")[0]} r${world.counter}`);
   } else if (roll < 0.85) {
     const target = pick(
@@ -60,6 +63,7 @@ async function remoteStep(world: World): Promise<void> {
         (other) => other.id !== page.id && !isUnder(world, other.id, page.id),
       ),
     );
+    world.placed.add(page.id);
     if (target !== undefined && world.next() < 0.6) neon.move(page.id, { parent_id: target.id });
     else neon.move(page.id, { teamspace_id: world.h.teamspace });
   } else if (roll < 0.92) {
@@ -135,6 +139,7 @@ async function run(seed: number, log?: (line: string) => void): Promise<void> {
     written: [],
     doomed: new Set(),
     deleted: [],
+    placed: new Set(),
     counter: 0,
   };
   for (const title of ["Alpha", "Beta", "Gamma"]) {
@@ -167,6 +172,12 @@ async function run(seed: number, log?: (line: string) => void): Promise<void> {
       `after: vault ${JSON.stringify(h.vault.notes())}; neon ${JSON.stringify([...h.neon.pages.values()].map((p) => `${p.title}${p.trashed ? "(t)" : ""}<${p.parentId?.slice(-2) ?? "-"}`))}`,
     );
     created += result.pushed.filter((change) => change.kind === "created").length;
+    // A rename made here gives way only to one Neon made too.
+    for (const conflict of result.conflicts) {
+      if (conflict.kind === "copy" && conflict.reason === "renamed-both")
+        expect(world.placed.has(conflict.pageId), `seed ${seed}: ${conflict.path}`).toBe(true);
+    }
+    world.placed.clear();
     for (const item of result.ask)
       await h.engine.resolve(item, item.kind === "moved-out" ? "keep" : "restore");
   }

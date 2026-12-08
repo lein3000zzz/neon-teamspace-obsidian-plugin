@@ -300,6 +300,8 @@ export class SyncEngine {
   }
 
   private async record(change: () => void | Promise<void>): Promise<void> {
+    // A device that does not sync keeps no record of the vault's changes.
+    if (!this.options.settings().syncs) return;
     await this.load();
     const before = JSON.stringify(this.state!.events);
     await change();
