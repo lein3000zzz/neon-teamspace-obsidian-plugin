@@ -24,8 +24,8 @@ Autolinks [https://example.com/a%&#37;b](https://example.com/a%&#37;b) and [http
 
 After the toggle, `%%code%%` and %&#37;%.
 
-\$\$\\
-x %&#37; y\\
-\$\$
+$$\
+x %&#37; y\
+$$
 
 :::

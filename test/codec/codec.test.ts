@@ -193,6 +193,36 @@ describe("Obsidian syntax Neon holds as text", () => {
     both("$$\\\n\\\\int x\\\n$$\n", "$$\n\\int x\n$$\n", { ...d1, lineBreaks: "soft" });
   });
 
+  it("sends display math as it is written in dialect 2, its line endings the math's own", () => {
+    const math = "$$\n\\begin{aligned}\na &= b + c \\\\\n\\end{aligned}\n$$\n";
+    both(math, math, d2);
+    both(math, math, { ...d2, lineBreaks: "soft" });
+    both("- $$\n  \\frac{a}{b}\n  $$\n", "- $$\n  \\frac{a}{b}\n  $$\n", d2);
+    both("> $$\n> e^{i\\pi}\n> $$\n", "> $$\n> e^{i\\pi}\n> $$\n", d2);
+    // A line before or after it ends in a hard break, as any line of a paragraph does.
+    both("Text\\\n$$\nx\n$$\\\nafter\n", "Text\n$$\nx\n$$\nafter\n", d2);
+  });
+
+  it("sends display math as text in dialect 2 where a line of it would start a block", () => {
+    both("\\$\\$\\\n1\\. a\\\n\\$\\$\n", "$$\n1. a\n$$\n", d2);
+    both("\\$\\$\\\n\\- a\\\n\\$\\$\n", "$$\n- a\n$$\n", d2);
+    // `-x` starts no list, so the math goes as it is written.
+    both("$$\n-x\n$$\n", "$$\n-x\n$$\n", d2);
+  });
+
+  it("never ends a line inside math in a hard break, which Neon would keep in the math", () => {
+    both("Solve $5x + 2 =\n17$ for $x$.\n", "Solve $5x + 2 =\n17$ for $x$.\n", d2);
+    // Dollars that pair as no math are no reason to keep a line ending as it is.
+    both("Costs \\$5 and \\$10,\\\nnot $$x$$.\n", "Costs \\$5 and \\$10,\nnot $$x$$.\n", d2);
+  });
+
+  it("keeps what starts a line inside math as it is, TeX's backslashes included", () => {
+    both("x $a\n\\=b$ y\n", "x $a\n\\=b$ y\n", d2);
+    both("$$\n\\=a + \\-b\n$$\n", "$$\n\\=a + \\-b\n$$\n", d2);
+    // Neon holds a backslash ending a line of math as TeX, not as a hard break.
+    both("$$\\\nx = y\\\n$$\n", "$$\\\nx = y\\\n$$\n", d2);
+  });
+
   it("keeps footnotes", () => {
     both("A claim.\\[^1\\]\n\n\\[^1\\]: The source.\n", "A claim.[^1]\n\n[^1]: The source.\n");
   });

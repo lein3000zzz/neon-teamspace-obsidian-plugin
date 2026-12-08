@@ -178,6 +178,54 @@ function findMath(
   return null;
 }
 
+/**
+ * The end of the math that opens at `index` in content that may run over several lines, as
+ * Neon's writer finds it there: `$…$` or `$$…$$` up to the next `$`, which closes inline math
+ * after something other than white space and display math as `$$`, with the braces between
+ * balanced. Display math may hold white space at its edges, line endings included.
+ */
+function spanningMath(list: readonly Piece[], index: number): number | null {
+  if (!is(list, index, "$", "push")) return null;
+  const display = is(list, index + 1, "$", "push");
+  const open = index + (display ? 2 : 1);
+  if (list[open] === undefined || (!display && space(charAt(list, open)))) return null;
+  let close = open;
+  while (close < list.length && !is(list, close, "$", "push")) close += 1;
+  if (close >= list.length || close === open) return null;
+  if (display ? !is(list, close + 1, "$", "push") : space(charAt(list, close - 1))) return null;
+  let depth = 0;
+  for (let at = open; at < close; at += 1) {
+    const piece = charAt(list, at);
+    if (piece === null || piece.escaped) continue;
+    if (piece.ch === "{") depth += 1;
+    if (piece.ch === "}" && --depth < 0) return null;
+  }
+  return depth === 0 ? close + (display ? 2 : 1) : null;
+}
+
+/**
+ * Where math is in content that may run over several lines, joined by `\n`, as Neon's writer
+ * finds it there: each span's start and end, in characters of the content.
+ */
+export function mathSpans(content: string): Array<[number, number]> {
+  const list = pieces(content);
+  const offsets: number[] = [];
+  let offset = 0;
+  for (const piece of list) {
+    offsets.push(offset);
+    offset += piece.raw.length;
+  }
+  offsets.push(offset);
+  const spans: Array<[number, number]> = [];
+  for (let index = 0; index < list.length; index += 1) {
+    const end = spanningMath(list, index);
+    if (end === null) continue;
+    spans.push([offsets[index]!, offsets[end]!]);
+    index = end - 1;
+  }
+  return spans;
+}
+
 interface Bracketed {
   end: number;
   innerStart: number;

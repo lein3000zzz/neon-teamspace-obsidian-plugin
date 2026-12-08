@@ -9,6 +9,6 @@ A hard break stays one:\
 here.
 
 <!-- block 0193a5b2-0000-7000-8000-000000000004 -->
-\$\$\
-\\int_0^1 x\\,dx\
-\$\$
+$$
+\int_0^1 x\,dx
+$$

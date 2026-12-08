@@ -37,8 +37,8 @@ Autolinks [https://example.com/a%%b](https://example.com/a%%b) and [https://exam
 After the toggle, `%%code%%` and %%%.
 
 <!-- block 0193a5b2-0000-7000-8000-00000000000d -->
-\$\$\\\
-x %% y\\\
-\$\$
+$$\
+x %% y\
+$$
 
 :::
