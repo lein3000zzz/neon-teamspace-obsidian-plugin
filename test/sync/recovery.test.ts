@@ -61,6 +61,23 @@ describe("attachments", () => {
     expect(h.neon.files.size).toBe(1);
   });
 
+  it("makes a page of a new note with a local image, the image uploaded to it", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.writeBinary("photo.png", bytesOf("png"));
+    await h.vault.write(`${GENERAL}/Trip.md`, "Our trip\n\n![[photo.png]]\n");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    const trip = h.neon.pageByTitle("Trip")!;
+    const [url] = [...h.neon.files.entries()].find(([, file]) => file.pageId === trip.id)!;
+    expect(h.neon.textOf(trip.id)).toBe(`Our trip\n\n![photo.png](${url})`);
+    expect(h.vault.text(`${GENERAL}/Trip.md`)).toBe("Our trip\n\n![[photo.png]]\n");
+    expect((await h.engine.sync()).pushed).toEqual([]);
+  });
+
   it("sends an image Neon does not show as a file", async () => {
     const h = harness();
     const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");

@@ -357,6 +357,18 @@ describe.skipIf(SERVER === "")("syncing with a real Neon", () => {
     await b.engine.sync();
     expect(b.vault.allFiles()).toContain(`Neon/Acme ${run}/_attachments/Pasted image.png`);
     expect(b.vault.text(general("Roadmap 2027.md"))).toContain("![[Pasted image.png]]");
+
+    // A new note with the same file: its page gets a copy of its own.
+    await a.vault.write(general("Gallery.md"), "Pictures\n\n![[Pasted image.png]]\n");
+    const made = await a.engine.sync();
+    expect(made.errors).toEqual([]);
+    const gallery = (await mate.workspacePages(workspace)).pages.find(
+      (entry) => entry.title === "Gallery",
+    )!;
+    expect(await text(gallery.id)).toMatch(
+      /^Pictures\n\n!\[Pasted image\.png\]\(\/api\/v1\/files\/[0-9a-f-]+\)\n$/,
+    );
+    expect(a.vault.text(general("Gallery.md"))).toBe("Pictures\n\n![[Pasted image.png]]\n");
   });
 
   it("makes one page of a new note when the answer to its create is lost", async () => {

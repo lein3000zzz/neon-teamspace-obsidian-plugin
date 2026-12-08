@@ -167,8 +167,6 @@ export class Run {
   private readonly read = new Map<string, PageMarkdown>();
   /** Pages whose notes moved, or were made, in this sync. */
   private readonly moved = new Set<string>();
-  /** Pages whose notes this sync wrote. */
-  private readonly written = new Set<string>();
   /** Attachments downloaded in this sync, by URL. */
   private readonly downloaded = new Set<string>();
   private mode: SyncMode = "sync";
@@ -1023,7 +1021,6 @@ export class Run {
     );
     this.notes.set(id, { kind: "clean", text: note });
     this.moved.add(id);
-    this.written.add(id);
     this.result.pulled.push({ pageId: id, path, kind: "created" });
   }
 
@@ -1077,7 +1074,6 @@ export class Run {
         text === note.text ? record.previousStamps : await this.older(record, note.text, stamp),
     });
     this.notes.set(record.id, { kind: "clean", text });
-    this.written.add(record.id);
     if (text !== note.text)
       this.result.pulled.push({ pageId: record.id, path: record.path, kind: "updated" });
   }
@@ -1279,8 +1275,8 @@ export class Run {
         workspaceId: workspace.id,
         place: placeOf(parent),
         title,
-        // With attachments to upload first, the page starts empty and takes the note by a merge.
-        markdown: missing.size > 0 ? "" : pushed,
+        // Links to files not uploaded yet go as they are; a merge sends them once they are.
+        markdown: pushed,
         at: this.ctx.now(),
       };
       state.inflight.push(inflight);
@@ -1299,7 +1295,11 @@ export class Run {
     } catch (error) {
       // Refused for good: the next sync starts afresh. Anything else may have made the page,
       // so the request stays written down, to be sent again with its key.
-      if (error instanceof NeonApiError && !error.transient && error.status !== 409) {
+      if (
+        error instanceof NeonApiError &&
+        !error.transient &&
+        error.code !== "client_ref_in_progress"
+      ) {
         state.inflight = state.inflight.filter((entry) => entry !== request);
       }
       throw error;
