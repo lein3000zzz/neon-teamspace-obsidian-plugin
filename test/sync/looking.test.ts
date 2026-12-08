@@ -19,6 +19,13 @@ async function twoPages() {
   return { h, a, b };
 }
 
+/** Waits for the engine's events to be written down, then what a look must leave as it was. */
+async function settled(h: ReturnType<typeof harness>): Promise<string> {
+  await settle();
+  await h.engine.save();
+  return snapshot(h);
+}
+
 /** What a look must leave as it was: the vault, the state files and Neon's pages. */
 function snapshot(h: ReturnType<typeof harness>): string {
   return JSON.stringify({
@@ -41,8 +48,7 @@ describe("the vault's changes", () => {
     await h.vault.write(`${GENERAL}/New.md`, "New\n");
     await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Beta two.md`);
     h.engine.noteRenamed(`${GENERAL}/Beta.md`, `${GENERAL}/Beta two.md`);
-    await settle();
-    const before = snapshot(h);
+    const before = await settled(h);
 
     const { fresh, changes } = await h.engine.localChanges();
 
@@ -96,7 +102,7 @@ describe("Neon's changes", () => {
     const c = neon.addPage(workspace, { teamspace_id: teamspace }, "Gamma", "New in Neon");
     neon.edit(a, "Alpha edited");
     neon.rename(b, "Beta renamed");
-    const before = snapshot(h);
+    const before = await settled(h);
     const reads = neon.count("pageMarkdown");
 
     const check = await h.engine.check();

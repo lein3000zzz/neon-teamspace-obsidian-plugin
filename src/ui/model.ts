@@ -1,0 +1,252 @@
+/**
+ * What the panel, the status bar and the first sync's question say, in words, from the
+ * controller's state. Pure, for the tests: nothing here touches Obsidian.
+ */
+
+import type { MergeConflictKind } from "../api/types";
+import type { AskChoice } from "../sync/engine";
+import { isNote, nameOf, parentOf, within } from "../sync/paths";
+import type { FirstSyncPlan, SyncMode, SyncProgress } from "../sync/result";
+import type { AskItem, StoredConflict } from "../sync/state";
+import type { IncomingKind, LocalChange, LocalKind } from "../sync/status";
+import { size } from "../sync/summary";
+import type { PanelState } from "./controller";
+
+function count(n: number, one: string, many: string): string {
+  return `${n} ${n === 1 ? one : many}`;
+}
+
+const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+/** A moment as the status bar tells it: the time today, else the day and the time. */
+export function when(at: number, now: number): string {
+  const date = new Date(at);
+  const today = new Date(now);
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (date.toDateString() === today.toDateString()) return time;
+  const day = `${date.getDate()} ${MONTHS[date.getMonth()]}`;
+  return date.getFullYear() === today.getFullYear()
+    ? `${day}, ${time}`
+    : `${day} ${date.getFullYear()}`;
+}
+
+/** What a sync is doing, as it runs. */
+export function progressText(mode: SyncMode, progress: SyncProgress | null): string {
+  const start = mode === "pull" ? "Pulling" : mode === "push" ? "Pushing" : "Syncing";
+  if (progress === null) return `${start}…`;
+  const counted = progress.total > 1 ? ` ${progress.done} of ${progress.total}` : "";
+  switch (progress.phase) {
+    case "list":
+      return `${start}: listing Neon's pages${counted}…`;
+    case "scan":
+      return `${start}: reading the vault…`;
+    case "pull":
+      return `${start}: reading pages${counted}…`;
+    case "push":
+      return `${start}: sending${counted}…`;
+    case "done":
+      return `${start}: finishing…`;
+  }
+}
+
+/** How many things wait for the person: questions, and conflicts not yet dismissed. */
+export function attention(state: PanelState): number {
+  return state.ask.length + state.conflicts.length;
+}
+
+/** The status bar's text, and the longer label a screen reader and the tooltip give. */
+export function statusText(state: PanelState, now: number): { text: string; label: string } {
+  if (state.running !== null) {
+    const doing = progressText(state.running.mode, state.progress);
+    return { text: `Neon: ${doing.toLowerCase()}`, label: doing };
+  }
+  if (state.blocker !== null) return { text: "Neon: not syncing", label: state.blocker };
+  const waiting = attention(state);
+  const extra = waiting > 0 ? `, ${waiting} to look at` : "";
+  const failed = state.last !== null && !state.last.result.ran;
+  if (failed) {
+    const reason = state.last!.result.errors[0]?.message ?? "The sync did not run.";
+    return { text: `Neon: not synced${extra}`, label: reason };
+  }
+  if (state.lastSync === null) {
+    return {
+      text: `Neon: not synced yet${extra}`,
+      label: "Open the Neon panel to sync for the first time.",
+    };
+  }
+  const at = when(state.lastSync, now);
+  return {
+    text: `Neon: synced ${at}${extra}`,
+    label: `Last synced with Neon at ${at}.${waiting > 0 ? ` ${count(waiting, "thing waits", "things wait")} for you in the Neon panel.` : ""}`,
+  };
+}
+
+/** The line at the top of the panel: what runs, or when the last sync was. */
+export function panelStatus(state: PanelState, now: number): string {
+  if (state.running !== null) return progressText(state.running.mode, state.progress);
+  if (state.blocker !== null) return state.blocker;
+  const stopped = state.last !== null && !state.last.result.ran ? state.last.result.errors : [];
+  if (stopped.length > 0) return `The last sync did not run: ${stopped[0]!.message}`;
+  if (state.lastSync === null) return "Not synced yet. Sync to bring Neon's pages in.";
+  return `Last synced ${when(state.lastSync, now)}.`;
+}
+
+const LOCAL_WORDS: Record<LocalKind, string> = {
+  created: "new",
+  changed: "changed",
+  renamed: "renamed",
+  moved: "moved",
+  deleted: "deleted",
+  missing: "missing",
+  "moved-out": "moved out",
+};
+
+const INCOMING_WORDS: Record<IncomingKind, string> = {
+  created: "new",
+  changed: "changed",
+  renamed: "renamed",
+  moved: "moved",
+  trashed: "trashed",
+  removed: "out of reach",
+};
+
+/** The word for how a note changed here. */
+export function localWord(kind: LocalKind): string {
+  return LOCAL_WORDS[kind];
+}
+
+/** The word for how a page changed in Neon. */
+export function incomingWord(kind: IncomingKind): string {
+  return INCOMING_WORDS[kind];
+}
+
+/** A line under a change here that needs one: what the sync will do with it. */
+export function localDetail(change: LocalChange): string | null {
+  if (change.kinds.includes("deleted")) {
+    return change.pending === true
+      ? "Deleted moments ago. Undo within 10 seconds to keep the page; after that, the next sync trashes it."
+      : "The next sync trashes its page in Neon.";
+  }
+  if (change.kinds.includes("missing"))
+    return "Gone without a delete Obsidian saw. The next sync asks what to do.";
+  if (change.kinds.includes("moved-out"))
+    return "Moved out of Neon's folder, so it stops syncing. The next sync asks about its page.";
+  if (change.from !== undefined && change.kinds.includes("moved"))
+    return `From ${parentOf(change.from)}`;
+  if (change.from !== undefined && change.kinds.includes("renamed"))
+    return `Was ${nameOf(change.from).replace(/\.md$/i, "")}`;
+  return null;
+}
+
+/** A note's name without `.md`, and the folder it is in. */
+export function splitPath(path: string): { name: string; folder: string } {
+  return { name: nameOf(path).replace(/\.md$/i, ""), folder: parentOf(path) };
+}
+
+const BLOCK_CONFLICTS: Record<MergeConflictKind, string> = {
+  changed:
+    "Changed here and in Neon. The page keeps both versions, Neon's first, and a comment flags them.",
+  deleted_in_copy: "Deleted here and changed in Neon. Neon's version stays, with a comment.",
+  deleted_in_page: "Changed here and deleted in Neon. Your version is back, with a comment.",
+};
+
+/** What happened in a conflict, in a sentence or two. */
+export function conflictText(conflict: StoredConflict): string {
+  if (conflict.kind === "block") return BLOCK_CONFLICTS[conflict.conflict];
+  switch (conflict.reason) {
+    case "no-base":
+      return "There was no earlier version to merge on. Your version is in the conflicts folder, and the note has Neon's.";
+    case "base-unrelated":
+      return "Neon found the note's earlier version belongs to another page. Your version is in the conflicts folder, and the note has Neon's.";
+    case "view-only":
+      return "You may only view this page in Neon. Your changes are in the conflicts folder, and the note has Neon's version.";
+    case "trashed":
+      return "The page went to Neon's trash while you changed the note. Your version is in the conflicts folder.";
+    case "gone":
+      return "The page is gone from Neon, or out of your reach, while you changed the note. Your version is in the conflicts folder.";
+    case "renamed-both":
+      return "Renamed or moved here and in Neon. Neon's name and place stand.";
+    case "stale":
+      return "An older text came back, from a backup or an editor left open. It is in the conflicts folder, and the note has Neon's version.";
+  }
+}
+
+/** The question an item of the ask list asks. */
+export function askText(item: AskItem): string {
+  switch (item.kind) {
+    case "missing":
+      return "The note is gone, without a delete Obsidian saw. Trash the page in Neon, bring the note back, or stop syncing it?";
+    case "deleted-parent":
+      return "You deleted the note, and its page has sub-pages, which trashing it would trash too.";
+    case "moved-out":
+      return "You moved the note out of Neon's folder, so it no longer syncs. Trash the page in Neon too?";
+  }
+}
+
+/** The three answers to an item of the ask list, the one that trashes last. */
+export function askChoices(item: AskItem): Array<{ choice: AskChoice; label: string }> {
+  switch (item.kind) {
+    case "missing":
+      return [
+        { choice: "restore", label: "Restore the note" },
+        { choice: "unlink", label: "Stop syncing" },
+        { choice: "trash", label: "Trash in Neon" },
+      ];
+    case "deleted-parent":
+      return [
+        { choice: "restore", label: "Restore the note" },
+        { choice: "unlink", label: "Stop syncing" },
+        { choice: "trash", label: "Trash with sub-pages" },
+      ];
+    case "moved-out":
+      return [
+        { choice: "keep", label: "Keep it here" },
+        { choice: "restore", label: "Sync it again" },
+        { choice: "trash", label: "Trash in Neon" },
+      ];
+  }
+}
+
+/** The first sync's question, line by line. */
+export function planRows(plan: FirstSyncPlan): Array<{ label: string; value: string }> {
+  const rows = [
+    { label: "Notes to write", value: String(plan.notes) },
+    { label: "Attachments to download", value: String(plan.attachments) },
+    { label: "Size", value: `About ${size(plan.bytes)}` },
+  ];
+  if (plan.existing > 0) rows.push({ label: "Notes already here", value: String(plan.existing) });
+  return rows;
+}
+
+/** What the first sync's question says beside its numbers. */
+export function planNote(plan: FirstSyncPlan): string {
+  const parts = ["Nothing is written until you choose Sync. The first sync sends nothing to Neon."];
+  if (plan.existing > 0) {
+    parts.push(
+      "Notes already in the folder that match their page are taken in, and the others are kept in the conflicts folder.",
+    );
+  }
+  return parts.join(" ");
+}
+
+/** An entry of a context menu: a file or a folder. */
+export interface MenuEntry {
+  path: string;
+  folder: boolean;
+}
+
+/**
+ * What "Sync this only" syncs for the entries a context menu is for: the notes and folders in
+ * the root folder, or null when none is.
+ */
+export function menuScope(entries: readonly MenuEntry[], root: string): string[] | null {
+  const chosen = entries
+    .filter((entry) => entry.folder || isNote(entry.path))
+    .map((entry) => entry.path)
+    .filter((path) => within(path, root) || within(root, path));
+  return chosen.length === 0 ? null : chosen;
+}

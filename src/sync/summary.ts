@@ -1,6 +1,6 @@
-/** What a sync did and what it will make, in words, for a notice and the first sync's question. */
+/** What a sync did, in words, for a notice, and sizes as people read them. */
 
-import type { FirstSyncPlan, SyncResult } from "./result";
+import type { SyncResult } from "./result";
 
 function count(n: number, one: string, many: string): string {
   return `${n} ${n === 1 ? one : many}`;
@@ -10,19 +10,6 @@ function count(n: number, one: string, many: string): string {
 export function size(bytes: number): string {
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-}
-
-/** The question a device's first sync asks. */
-export function planText(plan: FirstSyncPlan): string {
-  const parts = [
-    `The first sync will write ${count(plan.notes, "note", "notes")} and download ${count(plan.attachments, "attachment", "attachments")}, about ${size(plan.bytes)}.`,
-  ];
-  if (plan.existing > 0) {
-    parts.push(
-      `The folder holds ${count(plan.existing, "note", "notes")} already: those that match their page are taken in, and the others are kept in the conflicts folder.`,
-    );
-  }
-  return parts.join(" ");
 }
 
 /** One line on what a sync did. */

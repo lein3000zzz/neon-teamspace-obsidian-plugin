@@ -13,7 +13,7 @@ import {
 import { layout, remotePage, spaceFolders } from "../../src/sync/remote";
 import type { PageRecord } from "../../src/sync/index-store";
 import { MemoryStateFiles, StateStore, emptyState } from "../../src/sync/state";
-import { planText, resultText, size } from "../../src/sync/summary";
+import { resultText, size } from "../../src/sync/summary";
 import { applyChanges, mergeTexts, textChanges } from "../../src/sync/text-diff";
 import { emptyResult } from "../../src/sync/result";
 import type { RemotePage, WorkspaceRecord } from "../../src/sync/state";
@@ -292,15 +292,9 @@ describe("attachments", () => {
 });
 
 describe("the words of a sync", () => {
-  it("tells what the first sync will make, and what a sync did", () => {
+  it("tells sizes, and what a sync did", () => {
     expect(size(2048)).toBe("2 KB");
     expect(size(3 * 1024 * 1024)).toBe("3.0 MB");
-    expect(planText({ notes: 1, attachments: 2, bytes: 5_000_000, existing: 0 })).toBe(
-      "The first sync will write 1 note and download 2 attachments, about 4.8 MB.",
-    );
-    expect(planText({ notes: 2, attachments: 0, bytes: 10, existing: 3 })).toMatch(
-      /holds 3 notes already/,
-    );
     const result = emptyResult("sync");
     expect(resultText(result)).toBe("Everything is in sync.");
     result.pulled.push({ pageId: "p", path: "x.md", kind: "updated" });

@@ -1,4 +1,4 @@
-import { Notice, Platform, Plugin } from "obsidian";
+import { Notice, Platform, Plugin, TFolder, addIcon, debounce, type TAbstractFile } from "obsidian";
 
 import type { NeonClient } from "./api/client";
 import { obsidianHttp } from "./api/request-url";
@@ -6,7 +6,6 @@ import { signIn, type Redirect } from "./auth/oauth";
 import { randomToken } from "./auth/pkce";
 import { ProtocolCallbacks, loopbackRedirect, type HttpServerModule } from "./auth/redirect";
 import { IndexedDbBases } from "./obsidian/bases";
-import { confirm } from "./obsidian/confirm";
 import { PluginFolderFiles } from "./obsidian/state-files";
 import { ObsidianLinks, ObsidianVault } from "./obsidian/vault";
 import { NeonSettingTab } from "./settings-tab";
@@ -14,9 +13,15 @@ import { Connection } from "./connection";
 import type { SignInMethod } from "./settings";
 import { PluginStore } from "./store";
 import { SyncEngine } from "./sync/engine";
+import { within } from "./sync/paths";
 import type { SyncMode } from "./sync/result";
 import { StateStore } from "./sync/state";
-import { planText, resultText } from "./sync/summary";
+import { SyncController } from "./ui/controller";
+import { confirmFirstSync } from "./ui/first-sync";
+import { NEON_ICON, NEON_ICON_SVG } from "./ui/icon";
+import { menuScope } from "./ui/model";
+import { NeonPanelView, PANEL_VIEW } from "./ui/panel";
+import { renderStatusBar, type PanelActions } from "./ui/render";
 
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
@@ -50,9 +55,12 @@ export default class NeonTeamspacePlugin extends Plugin {
   /** The sync engine, made once the settings are loaded. */
   engine: SyncEngine | null = null;
   private bases: IndexedDbBases | null = null;
+  /** What the panel and the status bar show, and the syncs they run. */
+  ui: SyncController | null = null;
 
   override async onload(): Promise<void> {
     await this.store.load();
+    addIcon(NEON_ICON, NEON_ICON_SVG);
 
     // Obsidian names the action after what follows `obsidian://`; both readings of
     // `obsidian://neon-teamspace/auth` reach the same handler, which answers only a sign-in
@@ -80,18 +88,99 @@ export default class NeonTeamspacePlugin extends Plugin {
     this.engine = this.makeEngine();
     const engine = this.engine;
     await engine.load();
+    const ui = new SyncController(engine, {
+      notify: (message) => new Notice(message),
+      now: Date.now,
+    });
+    this.ui = ui;
+
+    this.registerView(PANEL_VIEW, (leaf) => new NeonPanelView(leaf, ui, this.panelActions()));
+    this.addRibbonIcon(NEON_ICON, "Open Neon panel", () => {
+      void this.openPanel();
+    });
+    const status = this.addStatusBarItem();
+    status.addClass("mod-clickable");
+    status.setAttr("role", "button");
+    status.setAttr("tabindex", "0");
+    const drawStatus = (): void => renderStatusBar(status, ui.state, Date.now());
+    this.register(ui.subscribe(drawStatus));
+    status.addEventListener("click", () => {
+      void this.openPanel();
+    });
+    status.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      event.preventDefault();
+      void this.openPanel();
+    });
+    drawStatus();
+    void ui.refresh(false);
+
+    // The vault's changes, looked at again a moment after it changes, while a panel is open.
+    const look = debounce(() => void ui.look(), 1000, true);
+    this.register(() => look.cancel());
+    const changed = (...paths: string[]): void => {
+      const root = this.store.settings.rootFolder;
+      if (ui.open && paths.some((path) => within(path, root))) look();
+    };
+
     // After the layout is ready: the vault tells of every file as created while it loads.
     this.app.workspace.onLayoutReady(() => {
       this.registerEvent(
-        this.app.vault.on("rename", (file, oldPath) => engine.noteRenamed(oldPath, file.path)),
+        this.app.vault.on("rename", (file, oldPath) => {
+          engine.noteRenamed(oldPath, file.path);
+          changed(oldPath, file.path);
+        }),
       );
-      this.registerEvent(this.app.vault.on("delete", (file) => engine.noteDeleted(file.path)));
-      this.registerEvent(this.app.vault.on("create", (file) => engine.noteCreated(file.path)));
+      this.registerEvent(
+        this.app.vault.on("delete", (file) => {
+          engine.noteDeleted(file.path);
+          changed(file.path);
+        }),
+      );
+      this.registerEvent(
+        this.app.vault.on("create", (file) => {
+          engine.noteCreated(file.path);
+          changed(file.path);
+        }),
+      );
+      this.registerEvent(this.app.vault.on("modify", (file) => changed(file.path)));
     });
+
+    this.registerEvent(
+      this.app.workspace.on("file-menu", (menu, file) => {
+        const scope = this.menuScope([file]);
+        if (scope === null) return;
+        menu.addItem((item) =>
+          item
+            .setTitle("Sync this only")
+            .setIcon(NEON_ICON)
+            .setSection("action")
+            .onClick(() => {
+              void this.sync("sync", scope);
+            }),
+        );
+      }),
+    );
+    this.registerEvent(
+      this.app.workspace.on("files-menu", (menu, files) => {
+        const scope = this.menuScope(files);
+        if (scope === null) return;
+        menu.addItem((item) =>
+          item
+            .setTitle("Sync these only")
+            .setIcon(NEON_ICON)
+            .setSection("action")
+            .onClick(() => {
+              void this.sync("sync", scope);
+            }),
+        );
+      }),
+    );
+
     const modes: Array<[SyncMode, string, string]> = [
       ["sync", "sync", "Sync now"],
-      ["pull", "pull", "Pull from Neon"],
-      ["push", "push", "Push to Neon"],
+      ["pull", "pull", "Pull"],
+      ["push", "push", "Push"],
     ];
     for (const [mode, id, name] of modes) {
       this.addCommand({
@@ -102,6 +191,61 @@ export default class NeonTeamspacePlugin extends Plugin {
         },
       });
     }
+    this.addCommand({
+      id: "open-panel",
+      name: "Open panel",
+      callback: () => {
+        void this.openPanel();
+      },
+    });
+    this.addCommand({
+      id: "sync-current-note",
+      name: "Sync the current note only",
+      checkCallback: (checking) => {
+        const file = this.app.workspace.getActiveFile();
+        const scope = file === null ? null : this.menuScope([file]);
+        if (scope === null) return false;
+        if (!checking) void this.sync("sync", scope);
+        return true;
+      },
+    });
+  }
+
+  /** What "Sync this only" syncs for files and folders, or null when none is Neon's. */
+  private menuScope(files: readonly TAbstractFile[]): string[] | null {
+    if (!this.store.device.syncs) return null;
+    return menuScope(
+      files.map((file) => ({ path: file.path, folder: file instanceof TFolder })),
+      this.store.settings.rootFolder,
+    );
+  }
+
+  /** Opens the Neon panel in the right sidebar, or shows it, and checks Neon for changes. */
+  async openPanel(): Promise<void> {
+    await this.app.workspace.ensureSideLeaf(PANEL_VIEW, "right", { active: true, reveal: true });
+    // The person opened it: a look at Neon's changes is theirs to see.
+    if (this.ui !== null && this.ui.state.blocker === null && !this.ui.state.checking)
+      void this.ui.check();
+  }
+
+  /** What the panel's controls do in Obsidian. */
+  private panelActions(): PanelActions {
+    return {
+      sync: (mode) => void this.sync(mode),
+      syncOnly: (paths) => void this.sync("sync", paths),
+      check: () => void this.ui?.check(),
+      open: (path, newLeaf) => {
+        const file = this.app.vault.getFileByPath(path);
+        if (file !== null) void this.app.workspace.getLeaf(newLeaf).openFile(file);
+      },
+      openUrl: (url) => {
+        window.open(url);
+      },
+      pageUrl: (workspaceId, pageId, at) => this.engine?.pageUrl(workspaceId, pageId, at) ?? null,
+      exists: (path) => this.app.vault.getAbstractFileByPath(path) !== null,
+      resolve: (item, choice) => void this.ui?.resolve(item, choice),
+      dismiss: (id) => void this.ui?.dismiss(id),
+    };
   }
 
   private makeEngine(): SyncEngine {
@@ -129,20 +273,15 @@ export default class NeonTeamspacePlugin extends Plugin {
         return config.getConfig?.("strictLineBreaks") === true ? "soft" : "hard";
       },
       claimRoot: () => this.store.claimRootFolder(vault),
-      confirmFirstSync: (plan) => confirm(this.app, "First sync with Neon", planText(plan), "Sync"),
+      confirmFirstSync: (plan) => confirmFirstSync(this.app, plan),
+      onProgress: (progress) => this.ui?.progress(progress),
       timers,
     });
   }
 
-  /** Syncs both ways, or one, and says what it did. */
-  async sync(mode: SyncMode = "sync"): Promise<void> {
-    if (this.engine === null) return;
-    try {
-      const result = await this.engine.sync(mode);
-      new Notice(resultText(result));
-    } catch (error) {
-      new Notice(`Could not sync: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  /** Syncs both ways, or one, everything or the notes and folders in `scope`, and says what it did. */
+  async sync(mode: SyncMode = "sync", scope: readonly string[] | null = null): Promise<void> {
+    await this.ui?.sync(mode, scope);
   }
 
   override onunload(): void {
@@ -161,6 +300,7 @@ export default class NeonTeamspacePlugin extends Plugin {
 
   async saveSettings(): Promise<void> {
     await this.store.save();
+    void this.ui?.refresh();
   }
 
   /** Whether this device holds a connection to the server. */
@@ -193,6 +333,7 @@ export default class NeonTeamspacePlugin extends Plugin {
   /** Makes this the device that syncs, or stops it. */
   setDeviceSyncs(syncs: boolean): void {
     this.store.setDeviceSyncs(syncs);
+    void this.ui?.refresh();
   }
 
   /** Chooses the root folder; what is wrong with the choice, or null. */
@@ -260,6 +401,7 @@ export default class NeonTeamspacePlugin extends Plugin {
         if (this.pending === redirect) this.pending = null;
       }
       new Notice("Connected to Neon.");
+      void this.ui?.refresh();
     } catch (error) {
       new Notice(
         `Could not connect to Neon: ${error instanceof Error ? error.message : String(error)}`,
@@ -271,5 +413,6 @@ export default class NeonTeamspacePlugin extends Plugin {
     await this.connection.oauth()?.signOut();
     this.connection.reset();
     this.store.setCredentials({ ...this.store.credentials, oauth: null });
+    void this.ui?.refresh();
   }
 }

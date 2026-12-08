@@ -1,0 +1,179 @@
+import { describe, expect, it } from "vitest";
+
+import { emptyResult } from "../../src/sync/result";
+import type { AskItem, StoredConflict } from "../../src/sync/state";
+import { initialState, type PanelState } from "../../src/ui/controller";
+import {
+  askChoices,
+  conflictText,
+  localDetail,
+  menuScope,
+  panelStatus,
+  planNote,
+  planRows,
+  progressText,
+  splitPath,
+  statusText,
+  when,
+} from "../../src/ui/model";
+
+const NOW = new Date(2026, 11, 8, 15, 30).getTime();
+
+function state(patch: Partial<PanelState> = {}): PanelState {
+  return { ...initialState(), ...patch };
+}
+
+const item = (kind: AskItem["kind"]): AskItem => ({
+  kind,
+  pageId: "p",
+  path: "Neon/A/General/Plan.md",
+  title: "Plan",
+});
+
+describe("the words of the panel and the status bar", () => {
+  it("tell a moment as the time today, and with its day before", () => {
+    expect(when(new Date(2026, 11, 8, 9, 5).getTime(), NOW)).toBe("09:05");
+    expect(when(new Date(2026, 11, 7, 23, 59).getTime(), NOW)).toBe("7 Dec, 23:59");
+    expect(when(new Date(2025, 0, 2, 8, 0).getTime(), NOW)).toBe("2 Jan 2025");
+  });
+
+  it("tell how far a sync is", () => {
+    expect(progressText("sync", null)).toBe("Syncing…");
+    expect(progressText("pull", { phase: "pull", done: 3, total: 12 })).toBe(
+      "Pulling: reading pages 3 of 12…",
+    );
+    expect(progressText("push", { phase: "push", done: 0, total: 1, path: "x.md" })).toBe(
+      "Pushing: sending…",
+    );
+  });
+
+  it("put in the status bar what runs, when the last sync was, and what waits", () => {
+    expect(statusText(state(), NOW).text).toBe("Neon: not synced yet");
+    expect(statusText(state({ running: { mode: "pull", scope: null } }), NOW).text).toBe(
+      "Neon: pulling…",
+    );
+    const synced = state({ lastSync: new Date(2026, 11, 8, 14, 5).getTime() });
+    expect(statusText(synced, NOW)).toEqual({
+      text: "Neon: synced 14:05",
+      label: "Last synced with Neon at 14:05.",
+    });
+    const waiting = statusText({ ...synced, ask: [item("missing")] }, NOW);
+    expect(waiting.text).toBe("Neon: synced 14:05, 1 to look at");
+    expect(waiting.label).toMatch(/1 thing waits for you in the Neon panel/);
+    expect(statusText(state({ blocker: "Connect this device to Neon first." }), NOW)).toEqual({
+      text: "Neon: not syncing",
+      label: "Connect this device to Neon first.",
+    });
+    const declined = { ...emptyResult("sync"), ran: false, errors: [{ message: "No." }] };
+    expect(statusText({ ...synced, last: { at: NOW, result: declined } }, NOW)).toEqual({
+      text: "Neon: not synced",
+      label: "No.",
+    });
+  });
+
+  it("put at the top of the panel what keeps it from syncing", () => {
+    expect(panelStatus(state({ blocker: "Choose the workspaces to sync first." }), NOW)).toBe(
+      "Choose the workspaces to sync first.",
+    );
+    expect(panelStatus(state({ lastSync: NOW }), NOW)).toBe("Last synced 15:30.");
+    const stopped = {
+      ...emptyResult("sync"),
+      ran: false,
+      errors: [{ message: "Neon did not answer." }],
+    };
+    expect(panelStatus(state({ lastSync: NOW, last: { at: NOW, result: stopped } }), NOW)).toBe(
+      "The last sync did not run: Neon did not answer.",
+    );
+  });
+
+  it("say what the next sync does with a change made here", () => {
+    expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"], pending: true })).toMatch(
+      /Undo within 10 seconds/,
+    );
+    expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"] })).toMatch(/trashes/);
+    expect(localDetail({ path: "N/B/a.md", pageId: "p", kinds: ["moved"], from: "N/A/a.md" })).toBe(
+      "From N/A",
+    );
+    expect(localDetail({ path: "N/b.md", pageId: "p", kinds: ["renamed"], from: "N/a.md" })).toBe(
+      "Was a",
+    );
+    expect(localDetail({ path: "a.md", pageId: null, kinds: ["created"] })).toBeNull();
+    expect(splitPath("Neon/Acme/Plan.md")).toEqual({ name: "Plan", folder: "Neon/Acme" });
+  });
+
+  it("explain each kind of conflict", () => {
+    const block: StoredConflict = {
+      kind: "block",
+      pageId: "p",
+      path: "a.md",
+      conflict: "changed",
+      blockId: "b",
+      threadId: "t",
+      id: "x",
+      at: 0,
+    };
+    expect(conflictText(block)).toMatch(/both versions/);
+    for (const reason of [
+      "no-base",
+      "base-unrelated",
+      "view-only",
+      "trashed",
+      "gone",
+      "renamed-both",
+      "stale",
+    ] as const) {
+      expect(
+        conflictText({ kind: "copy", pageId: "p", path: "a.md", reason, id: "y", at: 0 }),
+      ).not.toBe("");
+    }
+  });
+
+  it("offer three answers to each question, trashing last", () => {
+    for (const kind of ["missing", "deleted-parent", "moved-out"] as const) {
+      const choices = askChoices(item(kind));
+      expect(choices).toHaveLength(3);
+      expect(choices[2]!.choice).toBe("trash");
+    }
+    expect(askChoices(item("moved-out")).map((choice) => choice.choice)).toEqual([
+      "keep",
+      "restore",
+      "trash",
+    ]);
+  });
+
+  it("set out the first sync's numbers", () => {
+    const plan = { notes: 12, attachments: 3, bytes: 4 * 1024 * 1024, existing: 0 };
+    expect(planRows(plan)).toEqual([
+      { label: "Notes to write", value: "12" },
+      { label: "Attachments to download", value: "3" },
+      { label: "Size", value: "About 4.0 MB" },
+    ]);
+    expect(planRows({ ...plan, existing: 2 })).toContainEqual({
+      label: "Notes already here",
+      value: "2",
+    });
+    expect(planNote({ ...plan, existing: 2 })).toMatch(/conflicts folder/);
+    expect(planNote(plan)).not.toMatch(/conflicts folder/);
+  });
+});
+
+describe("Sync this only", () => {
+  it("syncs the notes and folders in the root folder a menu is for", () => {
+    expect(menuScope([{ path: "Neon/Acme/Plan.md", folder: false }], "Neon")).toEqual([
+      "Neon/Acme/Plan.md",
+    ]);
+    expect(
+      menuScope(
+        [
+          { path: "Neon/Acme", folder: true },
+          { path: "Neon/Acme/_attachments/a.png", folder: false },
+          { path: "Elsewhere.md", folder: false },
+        ],
+        "Neon",
+      ),
+    ).toEqual(["Neon/Acme"]);
+    expect(menuScope([{ path: "Notes/Elsewhere.md", folder: false }], "Neon")).toBeNull();
+    // A folder holding the root folder syncs everything.
+    expect(menuScope([{ path: "Work", folder: true }], "Work/Neon")).toEqual(["Work"]);
+  });
+});
