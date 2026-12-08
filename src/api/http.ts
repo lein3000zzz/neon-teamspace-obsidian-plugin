@@ -3,7 +3,7 @@
  * policy limits; the tests give a fake server instead.
  */
 
-export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE";
 
 export interface HttpRequest {
   url: string;

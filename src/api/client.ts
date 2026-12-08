@@ -284,6 +284,25 @@ export class NeonClient {
     ) as UploadedFile;
   }
 
+  /**
+   * What a file is, from its URL on the server, without reading it: its size in bytes, its
+   * type and the name it was uploaded with, each null when the server does not say.
+   */
+  async fileInfo(
+    url: string,
+  ): Promise<{ size: number | null; contentType: string | null; name: string | null }> {
+    if (!url.startsWith("/api/v1/files/")) {
+      throw new NeonApiError(400, "invalid_input", "Not a Neon file URL.");
+    }
+    const { headers } = await this.send("HEAD", url, {});
+    const length = Number(headers["content-length"] ?? Number.NaN);
+    return {
+      size: Number.isFinite(length) && length >= 0 ? length : null,
+      contentType: headers["content-type"] ?? null,
+      name: dispositionName(headers["content-disposition"]),
+    };
+  }
+
   /** A file's bytes, from its URL on the server, `/api/v1/files/<id>`. */
   async downloadFile(url: string): Promise<ArrayBuffer> {
     if (!url.startsWith("/api/v1/files/")) {
@@ -291,4 +310,20 @@ export class NeonClient {
     }
     return (await this.send("GET", url, {})).body;
   }
+}
+
+/** The file name a `Content-Disposition` header gives, its UTF-8 form first, or null. */
+export function dispositionName(header: string | undefined): string | null {
+  if (header === undefined) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (extended) {
+    try {
+      return decodeURIComponent(extended[1]!.trim());
+    } catch {
+      // Fall back to the plain name.
+    }
+  }
+  const plain =
+    /filename\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(header) ?? /filename\s*=\s*([^;]+)/i.exec(header);
+  return plain ? plain[1]!.replace(/\\(.)/g, "$1").trim() : null;
 }

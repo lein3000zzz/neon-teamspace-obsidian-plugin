@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 
-import { NeonClient, baseUrl, staticToken, type Credentials } from "../../src/api/client";
+import {
+  NeonClient,
+  baseUrl,
+  dispositionName,
+  staticToken,
+  type Credentials,
+} from "../../src/api/client";
 import { NeonApiError, retryAfter } from "../../src/api/errors";
 import { bytesOf, formBody, jsonOf, multipartBody, textOf } from "../../src/api/http";
 import { apiError, fakeServer, type Answer, type Received } from "../fixtures/server";
@@ -375,5 +381,36 @@ describe("HTTP helpers", () => {
     expect(jsonOf({ status: 200, headers: {}, body: bytesOf('{"a":1}') })).toEqual({ a: 1 });
     expect(jsonOf({ status: 200, headers: {}, body: bytesOf("<html>") })).toBeNull();
     expect(jsonOf({ status: 204, headers: {}, body: bytesOf("") })).toBeNull();
+  });
+});
+
+describe("what a file is", () => {
+  it("is read from a HEAD request's headers, without its bytes", async () => {
+    const { api, received } = client(() => ({
+      status: 200,
+      headers: {
+        "Content-Length": "67",
+        "Content-Type": "image/png",
+        "Content-Disposition": "inline; filename=\"dot.png\"; filename*=UTF-8''d%C3%B6t.png",
+      },
+    }));
+    expect(await api.fileInfo("/api/v1/files/f1")).toEqual({
+      size: 67,
+      contentType: "image/png",
+      name: "döt.png",
+    });
+    expect(received[0]).toMatchObject({
+      method: "HEAD",
+      url: "https://neon.example.com/api/v1/files/f1",
+    });
+    await expect(api.fileInfo("https://elsewhere.example.com/x")).rejects.toThrow(
+      /Not a Neon file/,
+    );
+  });
+
+  it("takes the plain file name when there is no other", () => {
+    expect(dispositionName('attachment; filename="a \\"b\\".pdf"')).toBe('a "b".pdf');
+    expect(dispositionName("inline; filename=plain.txt")).toBe("plain.txt");
+    expect(dispositionName(undefined)).toBeNull();
   });
 });

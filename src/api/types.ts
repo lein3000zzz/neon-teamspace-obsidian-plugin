@@ -69,6 +69,8 @@ export interface Page {
   kind: PageKind;
   parent_id?: string | null;
   teamspace_id?: string | null;
+  /** Its key among its siblings. */
+  position?: string;
   title: string;
   access: PageAccess;
   created_at: string;
