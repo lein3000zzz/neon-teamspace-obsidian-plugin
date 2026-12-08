@@ -1,0 +1,190 @@
+import { describe, expect, it } from "vitest";
+
+import { bytesOf, textOf } from "../../src/api/http";
+import { FakeNeon } from "../fixtures/neon";
+import { harness } from "../fixtures/sync";
+import { MemoryVault } from "../fixtures/vault";
+
+const GENERAL = "Neon/Acme/General";
+
+describe("attachments", () => {
+  it("downloads a page's files into the workspace's folder, which the note links to", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "");
+    const url = h.neon.addFile(id, "diagram.png", bytesOf("png bytes"));
+    const pdf = h.neon.addFile(id, "Report.pdf", bytesOf("pdf bytes"), "application/pdf");
+    h.neon.edit(id, `![diagram.png](${url})\n\n:::file [Report.pdf](${pdf})`);
+
+    const result = await h.engine.sync();
+
+    expect(result.attachments.downloaded).toBe(2);
+    expect(h.plans[0]).toEqual(expect.objectContaining({ notes: 1, attachments: 2 }));
+    expect(
+      textOf({
+        status: 200,
+        headers: {},
+        body: (await h.vault.readBinary("Neon/Acme/_attachments/diagram.png"))!,
+      }),
+    ).toBe("png bytes");
+    expect(h.vault.text(`${GENERAL}/Photos.md`)).toBe(
+      "![[diagram.png]]\n\n:::file [Report.pdf](Report.pdf)\n",
+    );
+
+    // A second sync downloads nothing again, and sends nothing.
+    const again = await h.engine.sync();
+    expect(again.attachments.downloaded).toBe(0);
+    expect(h.neon.count("editMarkdown")).toBe(0);
+  });
+
+  it("uploads a new local file a note links to, once, wherever it is, and never moves it", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("Pasted image.png", bytesOf("local png"));
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\n![[Pasted image.png]]\n");
+    h.neon.fault("uploadFile", { kind: "lose" });
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(result.attachments.uploaded).toBe(1);
+    expect([...h.neon.files.values()].filter((file) => file.pageId === id)).toHaveLength(1);
+    const [url] = [...h.neon.files.keys()];
+    expect(h.neon.textOf(id)).toBe(`Text\n\n![Pasted image.png](${url})`);
+    expect(h.vault.text(`${GENERAL}/Photos.md`)).toBe("Text\n\n![[Pasted image.png]]\n");
+    expect(h.vault.files.has("Pasted image.png")).toBe(true);
+
+    // Deleting the local file sends nothing.
+    h.vault.remove("Pasted image.png");
+    h.engine.noteDeleted("Pasted image.png");
+    await h.engine.sync();
+    expect(h.neon.files.size).toBe(1);
+  });
+
+  it("sends an image Neon does not show as a file", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("Neon/photo.heic", bytesOf("heic"));
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\n[[photo.heic]]\n");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.textOf(id)).toMatch(/^Text\n\n\[photo\.heic\]\(\/api\/v1\/files\/.+\)$/);
+  });
+});
+
+describe("a crash in the middle of a sync", () => {
+  it("loses nothing and makes nothing twice when the vault fails halfway through a pull", async () => {
+    const h = harness();
+    for (const title of ["One", "Two", "Three"])
+      h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, title, `${title}'s text`);
+    let writes = 0;
+    h.vault.beforeChange = (what) => {
+      if (what === "write" && ++writes === 2) h.kill();
+    };
+
+    await h.engine.sync();
+    h.restart();
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.vault.notes()).toEqual([
+      `${GENERAL}/One.md`,
+      `${GENERAL}/Three.md`,
+      `${GENERAL}/Two.md`,
+    ]);
+    expect(h.neon.count("editMarkdown")).toBe(0);
+    expect(h.neon.count("createPage")).toBe(0);
+  });
+
+  it("makes one page of a new note when the app quit with the create sent", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/New.md`, "Brand new");
+    // The create lands, then the app quits before the answer is read.
+    const create = h.neon.createPage.bind(h.neon);
+    h.neon.createPage = async (...args) => {
+      await create(...args);
+      return h.kill();
+    };
+
+    await h.engine.sync();
+    h.neon.createPage = create;
+    h.restart();
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect([...h.neon.pages.values()].filter((page) => page.title === "New")).toHaveLength(1);
+  });
+
+  it("merges a note once when the answer to its merge was lost", async () => {
+    const h = harness();
+    const id = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Notes",
+      "The first paragraph",
+    );
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/Notes.md`, "The first paragraph\n\nAdded here\n");
+    for (let i = 0; i < 5; i += 1) h.neon.fault("editMarkdown", { kind: "lose" });
+
+    const first = await h.engine.sync();
+    expect(first.errors).toHaveLength(1);
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    expect(h.neon.textOf(id)).toBe("The first paragraph\n\nAdded here");
+  });
+});
+
+describe("a device whose index is gone", () => {
+  it("takes in the notes that match their pages, keeps the others as copies, and sends nothing", async () => {
+    const neon = new FakeNeon();
+    const first = harness({ neon });
+    first.neon.addPage(first.workspace, { teamspace_id: first.teamspace }, "Same", "Same text");
+    first.neon.addPage(
+      first.workspace,
+      { teamspace_id: first.teamspace },
+      "Changed",
+      "Neon's text",
+    );
+    await first.engine.sync();
+    const vault = new MemoryVault();
+    for (const [path, value] of first.vault.files) vault.files.set(path, value);
+    for (const folder of first.vault.folders) vault.folders.add(folder);
+    await vault.write(`${GENERAL}/Changed.md`, "A local text\n");
+    await vault.write(`${GENERAL}/Local only.md`, "Mine\n");
+
+    const second = harness({ neon, vault, device: "device-2" });
+    const result = await second.engine.sync();
+
+    expect(second.plans[0]).toEqual(expect.objectContaining({ existing: 3 }));
+    expect(result.conflicts).toEqual([
+      expect.objectContaining({ kind: "copy", reason: "no-base" }),
+    ]);
+    expect(vault.text(`${GENERAL}/Changed.md`)).toBe("Neon's text\n");
+    expect(result.waiting).toEqual([`${GENERAL}/Local only.md`]);
+    expect(neon.count("editMarkdown")).toBe(0);
+    expect(neon.count("createPage")).toBe(0);
+  });
+});
+
+describe("the state between starts", () => {
+  it("keeps the index across a restart, so nothing is pulled again", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "x");
+    await h.engine.sync();
+    const reads = h.neon.count("pageMarkdown");
+
+    h.restart();
+    const result = await h.engine.sync();
+
+    expect(result.pulled).toEqual([]);
+    expect(h.neon.count("pageMarkdown")).toBe(reads);
+    expect(h.plans).toHaveLength(1);
+  });
+});

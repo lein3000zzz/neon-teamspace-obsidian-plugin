@@ -1,0 +1,1596 @@
+/**
+ * One sync, from start to end.
+ *
+ * 1. **Take in the vault.** The events written down since the last sync are applied to the
+ *    index: renames and moves give notes their new paths, a note moved out of the root folder
+ *    stops syncing and is offered for the trash, and a delete whose grace passed is to be
+ *    trashed. A scan of the root folder then finds notes moved while Obsidian was closed, by
+ *    their text, notes missing, which go to the ask list, new notes, and the notes changed since
+ *    their base, compared as Neon reads them.
+ * 2. **List Neon.** Each workspace's pages, changed since the last listing, or all of them the
+ *    first time and whenever the listing says it is complete. A device's first sync counts what
+ *    it will make and asks first.
+ * 3. **Pull.** Pages trashed or out of reach go to Obsidian's trash, a note changed here kept in
+ *    the conflicts folder first. Renames and moves apply both ways: one made here waits for the
+ *    push, and one made on both sides takes Neon's. Each page's note goes where the tree puts
+ *    it, names kept apart with suffixes that stay. Pages whose content moved are read, their
+ *    attachments downloaded, and written into notes not changed here, open ones through the
+ *    editor. Notes whose links name a page moved are written again from their base.
+ * 4. **Push.** New notes become pages, parents first, each request written down with its key
+ *    before it is sent so a retry makes no second page. Renames and moves go to Neon. Notes
+ *    changed here go to Neon's merge with their base, their new attachments uploaded first, and
+ *    the merged page comes back into the note. Without a usable base the note's version goes to
+ *    the conflicts folder and Neon's takes its place. Deletes whose grace passed trash their
+ *    pages, but for a page with sub-pages, which asks.
+ *
+ * The base of a note is never newer than its text: a crash between writing a note and saving
+ * the index leaves the old base, and merging a note on an older base is safe, as Neon counts a
+ * change the page already has once.
+ */
+
+import { NeonApiError } from "../api/errors";
+import type { PageMarkdown, Place } from "../api/types";
+import type { Dialect, LineBreaks } from "../codec";
+import { fileKind, fileRefs, nameWithExtension } from "./attachments";
+import type { SyncApi, SyncSettings } from "./engine";
+import { sha256 } from "./hash";
+import type { BaseStore, MemoryIndex, PageRecord, ParentKey } from "./index-store";
+import type { LinkResolver } from "./links";
+import { pullNote, pushNote, sameAsBase, type NoteCodec } from "./notes";
+import type { OwnOps } from "./own-ops";
+import {
+  assignNames,
+  fileWithSuffix,
+  isNote,
+  joinPath,
+  nameKey,
+  nameOf,
+  parentOf,
+  safeFileName,
+  stemOf,
+  titleFromName,
+  within,
+} from "./paths";
+import { layout, remotePage, spaceFolders, syncable } from "./remote";
+import {
+  emptyResult,
+  type FirstSyncPlan,
+  type SyncMode,
+  type SyncProgress,
+  type SyncResult,
+} from "./result";
+import type { AskItem, Inflight, RemotePage, SyncState, WorkspaceRecord } from "./state";
+import { mergeTexts, textChanges } from "./text-diff";
+import { walk, type VaultAdapter } from "./vault";
+
+export interface RunContext {
+  api: SyncApi;
+  vault: VaultAdapter;
+  resolver: LinkResolver;
+  bases: BaseStore;
+  settings: SyncSettings;
+  dialect: Dialect;
+  lineBreaks: LineBreaks;
+  person: string;
+  state: SyncState;
+  index: MemoryIndex;
+  own: OwnOps;
+  now: () => number;
+  newRef: () => string;
+  sleep: (ms: number) => Promise<void>;
+  grace: number;
+  confirm: (plan: FirstSyncPlan) => Promise<boolean>;
+  progress: (progress: SyncProgress) => void;
+  save: () => Promise<void>;
+}
+
+/** How a synced note stands against its base. */
+type NoteState =
+  | { kind: "clean"; text: string }
+  | { kind: "dirty"; text: string }
+  /** It holds an older text the sync wrote: a backup or a stale editor brought it back. */
+  | { kind: "stale"; text: string }
+  /** It changed, and its base is gone. */
+  | { kind: "no-base"; text: string };
+
+/** A workspace's listing, ready to apply. */
+interface Listed {
+  workspace: WorkspaceRecord;
+  previous: WorkspaceRecord | null;
+  cursor: string;
+  /** Whether the listing holds every page, so a page it lacks is gone. */
+  complete: boolean;
+}
+
+/** A local rename or move to send: the place the note's path says. */
+interface PlaceChange {
+  id: string;
+}
+
+/** How many reads of Neon run at once. */
+const READS_AT_ONCE = 4;
+
+/** How many times a request that may succeed later is sent before the sync gives up on it. */
+const ATTEMPTS = 5;
+
+/** A create written down this long ago may have outlived its key, which Neon keeps a day. */
+const KEY_LIFETIME = 20 * 60 * 60 * 1000;
+
+async function pool<T>(
+  items: readonly T[],
+  size: number,
+  work: (item: T) => Promise<void>,
+): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(size, items.length) }, async () => {
+    while (next < items.length) {
+      const item = items[next]!;
+      next += 1;
+      await work(item);
+    }
+  });
+  await Promise.all(workers);
+}
+
+function messageOf(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+function placeOf(parent: ParentKey): Place {
+  if (parent === "private") return { private: true };
+  if (parent.startsWith("teamspace:")) return { teamspace_id: parent.slice("teamspace:".length) };
+  return { parent_id: parent.slice("page:".length) };
+}
+
+function pad(n: number): string {
+  return String(n).padStart(2, "0");
+}
+
+export class Run {
+  private readonly result: SyncResult;
+  private readonly codec: NoteCodec;
+  private readonly root: string;
+  /** The notes as the scan found them, by page id. */
+  private readonly notes = new Map<string, NoteState>();
+  /** Notes in the root folder Neon does not know, by path. */
+  private readonly unknown = new Set<string>();
+  /** Synced pages whose notes were deleted and whose grace passed. */
+  private readonly toTrash = new Set<string>();
+  /** Markdown read in this sync, by page id. */
+  private readonly read = new Map<string, PageMarkdown>();
+  /** Pages whose notes moved, or were made, in this sync. */
+  private readonly moved = new Set<string>();
+  /** Pages whose notes this sync wrote. */
+  private readonly written = new Set<string>();
+  /** Attachments downloaded in this sync, by URL. */
+  private readonly downloaded = new Set<string>();
+  private mode: SyncMode = "sync";
+
+  constructor(private readonly ctx: RunContext) {
+    this.result = emptyResult("sync");
+    this.root = ctx.settings.root;
+    this.codec = {
+      dialect: ctx.dialect,
+      lineBreaks: ctx.lineBreaks,
+      index: ctx.index,
+      resolver: ctx.resolver,
+    };
+  }
+
+  private get pulls(): boolean {
+    return this.mode !== "push";
+  }
+
+  private get pushes(): boolean {
+    return this.mode !== "pull";
+  }
+
+  async execute(mode: SyncMode): Promise<SyncResult> {
+    this.mode = mode;
+    this.result.mode = mode;
+    const { state } = this.ctx;
+    const fresh = state.lastSync === null;
+
+    this.ctx.progress({ phase: "list", done: 0, total: this.ctx.settings.workspaces.length });
+    let listed = await this.list();
+    if (listed.length === 0 && this.result.errors.length > 0) {
+      this.result.ran = false;
+      return this.finish();
+    }
+
+    // The first sync of a device, or of a workspace newly chosen, counts what it will make and
+    // asks first.
+    const newcomers = fresh ? listed : listed.filter((entry) => entry.previous === null);
+    if (newcomers.length > 0) {
+      const plan = await this.plan(newcomers);
+      if (!(await this.ctx.confirm(plan))) {
+        if (fresh || newcomers.length === listed.length) {
+          this.result.ran = false;
+          return this.finish();
+        }
+        listed = listed.filter((entry) => !newcomers.includes(entry));
+      }
+    }
+
+    // The workspaces as this listing has them, for the paths of notes.
+    for (const entry of listed) this.putWorkspace(entry.workspace);
+
+    this.ctx.progress({ phase: "scan", done: 0, total: 1 });
+    await this.intake(fresh);
+
+    for (const entry of listed) {
+      try {
+        await this.syncWorkspace(entry, fresh);
+        if (this.pulls) {
+          entry.workspace.cursor = entry.cursor;
+          this.putWorkspace(entry.workspace);
+        }
+      } catch (error) {
+        this.error(`Could not sync ${entry.workspace.name}: ${messageOf(error)}`, {
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
+      await this.ctx.save();
+    }
+    // Workspaces no longer chosen keep their notes, which no longer sync.
+    state.workspaces = state.workspaces.filter((workspace) =>
+      this.ctx.settings.workspaces.includes(workspace.id),
+    );
+    if (
+      this.result.errors.length === 0 ||
+      this.result.pulled.length + this.result.pushed.length > 0
+    )
+      state.lastSync = this.ctx.now();
+    return this.finish();
+  }
+
+  private finish(): SyncResult {
+    const { state, index } = this.ctx;
+    // An item about a page that no longer syncs, or whose note came back, is settled.
+    state.ask = state.ask.filter((item) => {
+      if (item.kind === "moved-out") return true;
+      const record = index.page(item.pageId);
+      return record !== null && (item.kind !== "missing" || record.path === item.path);
+    });
+    this.result.ask = [...state.ask];
+    this.ctx.progress({ phase: "done", done: 1, total: 1 });
+    return this.result;
+  }
+
+  private error(
+    message: string,
+    extra: { path?: string; pageId?: string; code?: string } = {},
+  ): void {
+    this.result.errors.push({ message, ...extra });
+  }
+
+  private putWorkspace(workspace: WorkspaceRecord): void {
+    const { state } = this.ctx;
+    state.workspaces = [
+      ...state.workspaces.filter((entry) => entry.id !== workspace.id),
+      workspace,
+    ];
+  }
+
+  private ask(item: AskItem): void {
+    const { state } = this.ctx;
+    if (state.ask.some((entry) => entry.kind === item.kind && entry.pageId === item.pageId)) return;
+    state.ask.push(item);
+  }
+
+  /** Sends a request again while Neon answers that it may succeed later. */
+  private async retry<T>(request: () => Promise<T>): Promise<T> {
+    for (let attempt = 1; ; attempt += 1) {
+      try {
+        return await request();
+      } catch (error) {
+        const again =
+          error instanceof NeonApiError &&
+          (error.transient || error.code === "client_ref_in_progress") &&
+          attempt < ATTEMPTS;
+        if (!again) throw error;
+        const wait = error.retryAfter !== null ? error.retryAfter * 1000 : 500 * 2 ** attempt;
+        await this.ctx.sleep(Math.min(wait, 30_000));
+      }
+    }
+  }
+
+  // Listing.
+
+  /** Each chosen workspace's pages, as a listing gives them, applied to what was held. */
+  private async list(): Promise<Listed[]> {
+    const { api, settings, state, person } = this.ctx;
+    let summaries;
+    try {
+      summaries = await this.retry(() => api.workspaces());
+    } catch (error) {
+      this.error(`Could not list the workspaces: ${messageOf(error)}`);
+      return [];
+    }
+    const chosen = settings.workspaces.flatMap((id) => {
+      const summary = summaries.find((entry) => entry.id === id);
+      if (summary === undefined) {
+        this.error(
+          "The connection no longer reaches one of the chosen workspaces. Change access in the settings, or choose again.",
+        );
+        return [];
+      }
+      return [summary];
+    });
+    // Each workspace keeps its folder while its name stays; two of one name get suffixes.
+    const folders = assignNames(
+      chosen.map((summary) => {
+        const previous = state.workspaces.find((entry) => entry.id === summary.id);
+        return {
+          id: summary.id,
+          title: summary.name,
+          keep: previous !== undefined && previous.name === summary.name ? previous.folder : null,
+        };
+      }),
+      [],
+    );
+    const listed: Listed[] = [];
+    let done = 0;
+    for (const summary of chosen) {
+      const previous = state.workspaces.find((entry) => entry.id === summary.id) ?? null;
+      try {
+        const teamspaces = await this.retry(() => api.teamspaces(summary.id));
+        const spaces = spaceFolders(teamspaces, previous, settings.attachments);
+        let incremental = previous?.cursor ?? null;
+        const since = incremental;
+        let listing = await this.retry(() =>
+          api.workspacePages(summary.id, since === null ? {} : { changedSince: since }),
+        ).catch((error: unknown) => {
+          // A cursor the server no longer takes: the whole listing instead.
+          if (since !== null && error instanceof NeonApiError && error.status === 400) return null;
+          throw error;
+        });
+        if (listing === null) {
+          incremental = null;
+          listing = await this.retry(() => api.workspacePages(summary.id));
+        }
+        const complete = incremental === null || listing.complete;
+        const pages: Record<string, RemotePage> = complete ? {} : { ...(previous?.pages ?? {}) };
+        for (const entry of listing.pages) {
+          const page = remotePage(entry, person);
+          if (page === null) delete pages[entry.id];
+          else pages[entry.id] = page;
+        }
+        listed.push({
+          workspace: {
+            id: summary.id,
+            name: summary.name,
+            folder: folders.get(summary.id)!,
+            privateFolder: spaces.privateFolder,
+            teamspaces: spaces.teamspaces,
+            cursor: previous?.cursor ?? null,
+            pages,
+          },
+          previous,
+          cursor: listing.cursor,
+          complete,
+        });
+      } catch (error) {
+        // A workspace out of reach is left as it is: never a reason to delete its notes.
+        this.error(`Could not list ${summary.name}: ${messageOf(error)}`, {
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
+      done += 1;
+      this.ctx.progress({ phase: "list", done, total: chosen.length });
+    }
+    return listed;
+  }
+
+  /** What a device's first sync will make: every page's note and attachment, read first. */
+  private async plan(listed: Listed[]): Promise<FirstSyncPlan> {
+    const { api, vault } = this.ctx;
+    const ids = listed.flatMap((entry) =>
+      Object.values(entry.workspace.pages)
+        .filter(
+          (page) => syncable(page, entry.workspace) && !this.ctx.state.unlinked.includes(page.id),
+        )
+        .map((page) => page.id),
+    );
+    let done = 0;
+    await pool(ids, READS_AT_ONCE, async (id) => {
+      await this.markdown(id).catch(() => null);
+      done += 1;
+      this.ctx.progress({ phase: "pull", done, total: ids.length });
+    });
+    const urls = new Set<string>();
+    let bytes = 0;
+    for (const page of this.read.values()) {
+      bytes += page.markdown.length;
+      for (const ref of fileRefs(page.markdown)) urls.add(ref.url);
+    }
+    await pool([...urls], READS_AT_ONCE, async (url) => {
+      const info = await api.fileInfo(url).catch(() => null);
+      bytes += info?.size ?? 0;
+    });
+    const existing = (await walk(vault, this.root)).files.filter(isNote).length;
+    return { notes: ids.length, attachments: urls.size, bytes, existing };
+  }
+
+  /** A page's markdown, read once in a sync. */
+  private async markdown(id: string): Promise<PageMarkdown> {
+    const known = this.read.get(id);
+    if (known !== undefined) return known;
+    const page = await this.retry(() => this.ctx.api.pageMarkdown(id));
+    this.read.set(id, page);
+    return page;
+  }
+
+  // Taking in the vault.
+
+  /** The note's text: an open editor's, saved or not, or the file's. */
+  private async readNote(path: string): Promise<string | null> {
+    const open = this.ctx.vault.openNote(path);
+    return open === null ? this.ctx.vault.read(path) : open.text();
+  }
+
+  /**
+   * Writes a note: through the editor when one has it open, by the changes alone, else into the
+   * file. With `expected`, only over that text; false when the note changed since.
+   */
+  private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
+    const { vault, own } = this.ctx;
+    const open = vault.openNote(path);
+    if (open !== null) {
+      const current = open.text();
+      if (expected !== undefined && expected !== null && current !== expected) return false;
+      open.apply(textChanges(current, text));
+      return true;
+    }
+    const exists = await vault.exists(path);
+    if (!exists) own.create(path);
+    return vault.write(path, text, expected);
+  }
+
+  private async intake(fresh: boolean): Promise<void> {
+    const { state, index, vault } = this.ctx;
+    const now = this.ctx.now();
+    // Deletes still in their grace stay, for their timers to confirm.
+    const events = state.events;
+    state.events = events.filter(
+      (event) => event.kind === "delete" && !event.confirmed && now - event.at < this.ctx.grace,
+    );
+    const confirmed = new Set<string>();
+    for (const event of events) {
+      if (event.kind === "rename") this.applyRename(event.from, event.to);
+      else if (event.confirmed) confirmed.add(event.path);
+    }
+
+    const { files } = await walk(vault, this.root);
+    const present = new Set(files);
+    const attachmentFolders = state.workspaces.map((workspace) =>
+      joinPath(this.root, workspace.folder, this.ctx.settings.attachments),
+    );
+    const notes = files.filter(
+      (path) => isNote(path) && !attachmentFolders.some((folder) => within(path, folder)),
+    );
+    const unindexed = new Set(notes.filter((path) => index.pageAt(path) === null));
+
+    // Notes not where the index has them: moved while Obsidian was closed, or gone.
+    const missing = index.pages().filter((record) => !present.has(record.path));
+    if (missing.length > 0 && unindexed.size > 0) {
+      const byStamp = new Map<string, string>();
+      for (const path of unindexed) {
+        const text = await vault.read(path);
+        if (text !== null) byStamp.set(await sha256(text), path);
+      }
+      for (const record of missing) {
+        const found = byStamp.get(record.stamp);
+        if (found === undefined || !unindexed.has(found)) continue;
+        unindexed.delete(found);
+        this.applyRename(record.path, found);
+      }
+    }
+    const waiting = new Set(
+      state.events.map((event) => (event.kind === "delete" ? event.path : "")),
+    );
+    for (const record of index.pages()) {
+      if (present.has(record.path) || !within(record.path, this.root)) continue;
+      if (confirmed.has(record.path)) this.toTrash.add(record.id);
+      else if (waiting.has(record.path)) continue;
+      else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
+    }
+    for (const path of unindexed) this.unknown.add(path);
+
+    // Folders holding notes without a note of their own get one, to become their page.
+    if (this.pushes && !fresh) {
+      // New notes, and notes the person moved, into folders that have no page yet.
+      const placed = index
+        .pages()
+        .filter((record) => record.path !== record.syncedPath && present.has(record.path))
+        .map((record) => record.path);
+      for (const path of [...this.unknown, ...placed]) {
+        const parts = path.slice(this.root.length + 1).split("/");
+        for (let depth = 3; depth < parts.length; depth += 1) {
+          const folderNote = `${joinPath(this.root, ...parts.slice(0, depth))}.md`;
+          if (present.has(folderNote) || this.unknown.has(folderNote)) continue;
+          if (index.pageAt(folderNote) !== null) continue;
+          this.ctx.own.create(folderNote);
+          await vault.write(folderNote, "", null);
+          present.add(folderNote);
+          this.unknown.add(folderNote);
+        }
+      }
+    }
+
+    // How each synced note stands against its base.
+    for (const record of index.pages()) {
+      if (!present.has(record.path)) continue;
+      const text = await this.readNote(record.path);
+      if (text === null) continue;
+      this.notes.set(record.id, await this.classify(record, text));
+    }
+  }
+
+  /** Whether a note changed since its base, and how. */
+  private async classify(record: PageRecord, text: string): Promise<NoteState> {
+    const stamp = await sha256(text);
+    if (stamp === record.stamp) return { kind: "clean", text };
+    const base = await this.ctx.bases.get(record.id, record.revision);
+    if (base === null) return { kind: "no-base", text };
+    if (record.previousStamps.includes(stamp)) return { kind: "stale", text };
+    const pushed = pushNote(this.codec, text, base, record.path, record.id);
+    if (sameAsBase(pushed, base)) {
+      // A change Neon does not see, as to front matter or comments: the note is clean as it is.
+      this.ctx.index.putPage({ ...record, stamp });
+      return { kind: "clean", text };
+    }
+    return { kind: "dirty", text };
+  }
+
+  /** Applies a rename or move the vault told of, of a note or a folder of them. */
+  private applyRename(from: string, to: string): void {
+    const { index, state } = this.ctx;
+    const moves: Array<[PageRecord, string]> = [];
+    for (const record of index.pages()) {
+      if (record.path === from) moves.push([record, to]);
+      else if (within(record.path, from) && record.path !== from)
+        moves.push([record, `${to}${record.path.slice(from.length)}`]);
+    }
+    for (const [record, path] of moves) {
+      if (!within(path, this.root) || !isNote(path)) {
+        // Out of the root folder: it stops syncing, and the person may trash the page.
+        index.removePage(record.id);
+        if (!state.unlinked.includes(record.id)) state.unlinked.push(record.id);
+        this.ask({ kind: "moved-out", pageId: record.id, path, title: record.title });
+        continue;
+      }
+      const holder = index.pageAt(path);
+      if (holder !== null && holder.id !== record.id) continue;
+      index.putPage({ ...record, path });
+    }
+    for (const file of index.files()) {
+      if (file.path === from) index.putFile({ ...file, path: to });
+      else if (within(file.path, from))
+        index.putFile({ ...file, path: `${to}${file.path.slice(from.length)}` });
+    }
+  }
+
+  // Pulling and pushing a workspace.
+
+  private async syncWorkspace(entry: Listed, fresh: boolean): Promise<void> {
+    const { workspace } = entry;
+    const { index } = this.ctx;
+    const records = (): PageRecord[] =>
+      index.pages().filter((record) => record.workspaceId === workspace.id);
+
+    if (this.pulls) await this.renameContainers(entry);
+
+    // Pages trashed, gone or out of reach.
+    if (this.pulls) {
+      for (const record of records()) {
+        const remote = workspace.pages[record.id];
+        if (remote !== undefined && syncable(remote, workspace)) continue;
+        if (remote === undefined && !entry.complete) continue;
+        await this.trashNote(record, remote === undefined ? "gone" : "trashed");
+      }
+    }
+
+    // Renames and moves, both ways.
+    const keep = new Set<string>();
+    const placeChanges: PlaceChange[] = [];
+    for (const record of records()) {
+      const remote = workspace.pages[record.id];
+      if (remote === undefined || record.path === record.syncedPath) continue;
+      const local = this.placeOf(record.path, record);
+      if (local === null) {
+        // Somewhere no page can be, such as a renamed space's folder: Neon's place stands.
+        if (!this.pulls) keep.add(record.id);
+        continue;
+      }
+      if (local.parent === null) {
+        // Into a folder whose page the push makes first: the move waits for it.
+        keep.add(record.id);
+        placeChanges.push({ id: record.id });
+        continue;
+      }
+      if (local.parent === record.parent && local.title === record.title) {
+        // Renamed here without a change Neon would see: the name stays as the person gave it.
+        index.putPage({ ...record, syncedPath: record.path });
+        keep.add(record.id);
+      } else if (
+        (remote.parent === record.parent && remote.title === record.title) ||
+        !this.pulls
+      ) {
+        keep.add(record.id);
+        placeChanges.push({ id: record.id });
+      } else {
+        this.result.conflicts.push({
+          kind: "copy",
+          pageId: record.id,
+          path: record.path,
+          reason: "renamed-both",
+        });
+      }
+    }
+
+    // New pages whose notes are here already: another device's, or this device's before its index.
+    if (this.pulls) await this.adopt(workspace, keep, fresh);
+
+    if (this.pulls) {
+      const laid = layout({
+        root: this.root,
+        workspace,
+        record: (id) => index.page(id),
+        keepPath: keep,
+        taken: (folder) =>
+          [...this.unknown].filter((path) => parentOf(path) === folder).map(stemOf),
+      });
+      await this.moveNotes(laid.order, laid.notes);
+      await this.pullContent(workspace, laid.order, laid.notes);
+      await this.refreshLinks(workspace);
+      await this.ctx.save();
+    }
+
+    if (this.pushes && fresh) {
+      // A device's first sync takes Neon in and sends nothing: notes Neon does not know wait.
+      for (const path of this.unknown)
+        if (within(path, joinPath(this.root, workspace.folder))) this.result.waiting.push(path);
+    } else if (this.pushes) {
+      await this.createPages(workspace);
+      await this.pushPlaces(workspace, placeChanges);
+      await this.mergeNotes(workspace);
+      await this.trashPages(workspace);
+    } else {
+      for (const record of records()) {
+        if (this.notes.get(record.id)?.kind === "dirty") this.result.waiting.push(record.path);
+      }
+    }
+  }
+
+  /** Renames the folders of a workspace and its spaces whose names changed in Neon. */
+  private async renameContainers(entry: Listed): Promise<void> {
+    const { previous, workspace } = entry;
+    if (previous === null) return;
+    const moves: Array<[string, string]> = [];
+    const oldBase = joinPath(this.root, previous.folder);
+    const newBase = joinPath(this.root, workspace.folder);
+    if (oldBase !== newBase) moves.push([oldBase, newBase]);
+    const spaceMoves: Array<[string, string]> = [];
+    if (previous.privateFolder !== workspace.privateFolder)
+      spaceMoves.push([previous.privateFolder, workspace.privateFolder]);
+    for (const teamspace of workspace.teamspaces) {
+      const before = previous.teamspaces.find((entry) => entry.id === teamspace.id);
+      if (before !== undefined && before.folder !== teamspace.folder)
+        spaceMoves.push([before.folder, teamspace.folder]);
+    }
+    for (const [from, to] of spaceMoves)
+      moves.push([joinPath(newBase, from), joinPath(newBase, to)]);
+    for (const [from, to] of moves) {
+      if (!(await this.ctx.vault.exists(from)) || (await this.ctx.vault.exists(to))) continue;
+      this.ctx.own.rename(from, to);
+      await this.ctx.vault.rename(from, to);
+      this.applyRename(from, to);
+      for (const record of this.ctx.index.pages()) {
+        if (within(record.path, to)) {
+          this.ctx.index.putPage({ ...record, syncedPath: record.path });
+          this.moved.add(record.id);
+        }
+      }
+      for (const path of [...this.unknown]) {
+        if (within(path, from)) {
+          this.unknown.delete(path);
+          this.unknown.add(`${to}${path.slice(from.length)}`);
+        }
+      }
+    }
+  }
+
+  /**
+   * Where a note's path puts its page: the workspace, the page or space above, and the title
+   * its name gives. The parent is null when a folder on the way has no page yet.
+   */
+  private placeOf(
+    path: string,
+    record: PageRecord | null,
+  ): { workspaceId: string; parent: ParentKey | null; title: string } | null {
+    if (!within(path, this.root) || !isNote(path)) return null;
+    const parts = path.slice(this.root.length + 1).split("/");
+    if (parts.length < 3) return null;
+    const workspace = this.ctx.state.workspaces.find((entry) => entry.folder === parts[0]);
+    if (workspace === undefined) return null;
+    let parent: ParentKey | null;
+    if (parts[1] === workspace.privateFolder) parent = "private";
+    else {
+      const teamspace = workspace.teamspaces.find((entry) => entry.folder === parts[1]);
+      if (teamspace === undefined) return null;
+      parent = `teamspace:${teamspace.id}`;
+    }
+    for (let depth = 2; depth < parts.length - 1; depth += 1) {
+      const above = this.ctx.index.pageAt(
+        `${joinPath(this.root, ...parts.slice(0, depth + 1))}.md`,
+      );
+      parent = above === null ? null : `page:${above.id}`;
+      if (parent === null) break;
+    }
+    const stem = stemOf(path);
+    return {
+      workspaceId: workspace.id,
+      parent,
+      title: record === null ? stem : titleFromName(stem, record.title),
+    };
+  }
+
+  /** Takes in notes already where new pages go, when they hold what the page does. */
+  private async adopt(
+    workspace: WorkspaceRecord,
+    keep: Set<string>,
+    fresh: boolean,
+  ): Promise<void> {
+    if (this.unknown.size === 0) return;
+    const { index, vault } = this.ctx;
+    const ideal = layout({
+      root: this.root,
+      workspace,
+      record: (id) => index.page(id),
+      keepPath: keep,
+      taken: () => [],
+    });
+    for (const id of ideal.order) {
+      const path = ideal.notes.get(id)!;
+      if (
+        index.page(id) !== null ||
+        !this.unknown.has(path) ||
+        this.ctx.state.unlinked.includes(id)
+      )
+        continue;
+      const remote = workspace.pages[id]!;
+      const text = await vault.read(path);
+      if (text === null) continue;
+      let page: PageMarkdown;
+      try {
+        page = await this.markdown(id);
+      } catch {
+        continue;
+      }
+      const pushed = pushNote(this.codec, text, page.markdown, path, id);
+      if (sameAsBase(pushed, page.markdown)) {
+        this.unknown.delete(path);
+        index.putPage(this.newRecord(id, workspace.id, remote, path, page, await sha256(text)));
+        await this.ctx.bases.put(id, page.revision, page.markdown);
+        this.notes.set(id, { kind: "clean", text });
+      } else if (fresh) {
+        // This device had no record of the folder: its version is kept, and Neon's taken.
+        const copy = await this.conflictCopy(path, text);
+        this.unknown.delete(path);
+        this.ctx.own.delete(path);
+        await vault.trash(path);
+        this.result.conflicts.push({ kind: "copy", pageId: id, path, copy, reason: "no-base" });
+      }
+    }
+  }
+
+  private newRecord(
+    id: string,
+    workspaceId: string,
+    remote: RemotePage,
+    path: string,
+    page: PageMarkdown,
+    stamp: string,
+  ): PageRecord {
+    return {
+      id,
+      workspaceId,
+      kind: remote.kind,
+      path,
+      syncedPath: path,
+      title: remote.title,
+      parent: remote.parent,
+      access: remote.access,
+      revision: page.revision,
+      contentSeq: remote.contentSeq,
+      stamp,
+      previousStamps: [],
+      formerPaths: [],
+    };
+  }
+
+  /** Moves notes to where the tree puts them, parents first. */
+  private async moveNotes(order: readonly string[], notes: Map<string, string>): Promise<void> {
+    const { index, vault, own } = this.ctx;
+    const left = new Set<string>();
+    for (const id of order) {
+      const record = index.page(id);
+      const target = notes.get(id);
+      if (record === null || target === undefined || record.path === target) continue;
+      if (!(await vault.exists(record.path))) {
+        // A missing note stays on the ask list where it was.
+        continue;
+      }
+      const occupant = index.pageAt(target);
+      if (occupant !== null && occupant.id !== id) {
+        // Another page's note is there and moves later: out of the way first.
+        const aside = joinPath(
+          parentOf(target),
+          `${stemOf(target)} (moving ${occupant.id.slice(-8)}).md`,
+        );
+        own.rename(occupant.path, aside);
+        await vault.rename(occupant.path, aside);
+        index.putPage({ ...occupant, path: aside, syncedPath: aside });
+      } else if (
+        occupant === null &&
+        (await vault.exists(target)) &&
+        nameKey(target) !== nameKey(record.path)
+      ) {
+        this.error(`A file is in the way of ${target}; the note stays at ${record.path}.`, {
+          path: record.path,
+          pageId: id,
+        });
+        continue;
+      }
+      const from = record.path;
+      if (nameKey(from) === nameKey(target)) {
+        // Only the case changes: through another name, for systems that ignore case.
+        const between = joinPath(parentOf(target), `${stemOf(target)} (renaming).md`);
+        own.rename(from, between);
+        await vault.rename(from, between);
+        own.rename(between, target);
+        await vault.rename(between, target);
+      } else {
+        own.rename(from, target);
+        await vault.rename(from, target);
+      }
+      index.putPage({
+        ...record,
+        path: target,
+        syncedPath: target,
+        formerPaths: [from, ...record.formerPaths.filter((path) => path !== from)].slice(0, 5),
+      });
+      this.moved.add(id);
+      this.result.pulled.push({
+        pageId: id,
+        path: target,
+        kind: parentOf(from) === parentOf(target) ? "renamed" : "moved",
+        from,
+      });
+      left.add(from.slice(0, -3));
+    }
+    // The folders notes left, deepest first, once every note moved.
+    for (const folder of [...left].sort((a, b) => b.length - a.length))
+      await this.dropEmptyFolder(folder);
+  }
+
+  /** Trashes a folder the sync made for sub-pages once nothing is left in it. */
+  private async dropEmptyFolder(folder: string): Promise<void> {
+    const { vault, own } = this.ctx;
+    if (!within(folder, this.root) || folder === this.root) return;
+    const listing = await vault.list(folder);
+    if (listing === null || listing.files.length > 0 || listing.folders.length > 0) return;
+    own.delete(folder);
+    await vault.trash(folder);
+  }
+
+  /** Writes the content of pages new to the vault or changed in Neon into their notes. */
+  private async pullContent(
+    workspace: WorkspaceRecord,
+    order: readonly string[],
+    notes: Map<string, string>,
+  ): Promise<void> {
+    const { index, state } = this.ctx;
+    const todo = order.filter((id) => !state.unlinked.includes(id));
+    // The pages to read, read a few at once.
+    const reads = todo.filter((id) => {
+      const record = index.page(id);
+      const remote = workspace.pages[id]!;
+      const note = this.notes.get(id);
+      if (record === null) return true;
+      if (note === undefined) return false;
+      return (
+        record.contentSeq !== remote.contentSeq || note.kind === "no-base" || note.kind === "stale"
+      );
+    });
+    let done = 0;
+    await pool(reads, READS_AT_ONCE, async (id) => {
+      await this.markdown(id).catch(() => null);
+      done += 1;
+      this.ctx.progress({ phase: "pull", done, total: reads.length });
+    });
+    for (const id of todo) {
+      const remote = workspace.pages[id]!;
+      const record = index.page(id);
+      const path = notes.get(id)!;
+      try {
+        if (record === null) await this.pullNew(workspace, id, remote, path);
+        else if (reads.includes(id)) await this.pullChanged(workspace, record, remote);
+        else if (record.access !== remote.access)
+          index.putPage({ ...record, access: remote.access });
+      } catch (error) {
+        this.error(`Could not pull ${path}: ${messageOf(error)}`, {
+          path,
+          pageId: id,
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
+    }
+  }
+
+  private async pullNew(
+    workspace: WorkspaceRecord,
+    id: string,
+    remote: RemotePage,
+    path: string,
+  ): Promise<void> {
+    const page = await this.markdown(id);
+    await this.download(workspace, id, page.markdown);
+    const note = pullNote(this.codec, page.markdown, null, path, id);
+    if (!(await this.writeNote(path, note, null))) {
+      this.error(`A note appeared at ${path} while the sync wrote it; it is left as it is.`, {
+        path,
+        pageId: id,
+      });
+      return;
+    }
+    await this.ctx.bases.put(id, page.revision, page.markdown);
+    this.ctx.index.putPage(
+      this.newRecord(id, workspace.id, remote, path, page, await sha256(note)),
+    );
+    this.notes.set(id, { kind: "clean", text: note });
+    this.moved.add(id);
+    this.written.add(id);
+    this.result.pulled.push({ pageId: id, path, kind: "created" });
+  }
+
+  private async pullChanged(
+    workspace: WorkspaceRecord,
+    record: PageRecord,
+    remote: RemotePage,
+  ): Promise<void> {
+    const { index } = this.ctx;
+    const page = await this.markdown(record.id);
+    const note = this.notes.get(record.id)!;
+    const fresh = await this.download(workspace, record.id, page.markdown);
+    if (page.revision === record.revision && note.kind === "clean") {
+      index.putPage({ ...record, contentSeq: remote.contentSeq, access: remote.access });
+      if (fresh > 0) await this.rewriteFromBase(index.page(record.id)!, note.text);
+      return;
+    }
+    if (note.kind === "dirty") {
+      // Changed on both sides: the push merges it, which brings Neon's changes too.
+      if (!this.pushes) this.result.waiting.push(record.path);
+      return;
+    }
+    let previous: string | null = note.text;
+    if (note.kind === "no-base" || note.kind === "stale") {
+      const pushed = pushNote(this.codec, note.text, page.markdown, record.path, record.id);
+      if (!sameAsBase(pushed, page.markdown)) {
+        const copy = await this.conflictCopy(record.path, note.text);
+        this.result.conflicts.push({
+          kind: "copy",
+          pageId: record.id,
+          path: record.path,
+          copy,
+          reason: note.kind === "stale" ? "stale" : "no-base",
+        });
+      }
+      previous = note.text;
+    }
+    const text = pullNote(this.codec, page.markdown, previous, record.path, record.id);
+    if (!(await this.writeNote(record.path, text, note.text))) return;
+    await this.ctx.bases.put(record.id, page.revision, page.markdown);
+    await this.ctx.bases.prune(record.id, page.revision);
+    const stamp = await sha256(text);
+    index.putPage({
+      ...record,
+      revision: page.revision,
+      contentSeq: remote.contentSeq,
+      access: remote.access,
+      stamp,
+      previousStamps: [record.stamp, ...record.previousStamps]
+        .filter((entry) => entry !== stamp)
+        .slice(0, 3),
+    });
+    this.notes.set(record.id, { kind: "clean", text });
+    this.written.add(record.id);
+    if (text !== note.text)
+      this.result.pulled.push({ pageId: record.id, path: record.path, kind: "updated" });
+  }
+
+  /** Writes a clean note again from its base, for links whose targets moved. */
+  private async rewriteFromBase(record: PageRecord, text: string): Promise<void> {
+    const base = await this.ctx.bases.get(record.id, record.revision);
+    if (base === null) return;
+    const note = pullNote(this.codec, base, text, record.path, record.id);
+    if (note === text || !(await this.writeNote(record.path, note, text))) return;
+    const stamp = await sha256(note);
+    this.ctx.index.putPage({ ...record, stamp });
+    this.notes.set(record.id, { kind: "clean", text: note });
+  }
+
+  /** Writes clean notes again whose links name pages or files that moved in this sync. */
+  private async refreshLinks(workspace: WorkspaceRecord): Promise<void> {
+    if (this.moved.size === 0 && this.downloaded.size === 0) return;
+    const { index } = this.ctx;
+    const needles = [...[...this.moved].map((id) => `page:${id}`), ...this.downloaded];
+    for (const record of index.pages()) {
+      if (record.workspaceId !== workspace.id) continue;
+      const note = this.notes.get(record.id);
+      if (note?.kind !== "clean") continue;
+      const base = await this.ctx.bases.get(record.id, record.revision);
+      if (base === null || !needles.some((needle) => base.includes(needle))) continue;
+      await this.rewriteFromBase(record, note.text);
+    }
+  }
+
+  /** Downloads the files a page shows that the vault lacks; how many it downloaded. */
+  private async download(
+    workspace: WorkspaceRecord,
+    pageId: string,
+    markdown: string,
+  ): Promise<number> {
+    const { api, vault, index, own } = this.ctx;
+    let count = 0;
+    for (const ref of fileRefs(markdown)) {
+      const known = index.file(ref.url);
+      if (known !== null && (await vault.exists(known.path))) continue;
+      try {
+        const info = await this.retry(() => api.fileInfo(ref.url)).catch(() => null);
+        const name = safeFileName(
+          nameWithExtension(info?.name ?? ref.name, info?.contentType ?? undefined),
+        );
+        const bytes = await this.retry(() => api.downloadFile(ref.url));
+        const digest = await sha256(bytes);
+        const folder = joinPath(this.root, workspace.folder, this.ctx.settings.attachments);
+        let path = "";
+        for (let n = 1; ; n += 1) {
+          const candidate = joinPath(folder, fileWithSuffix(name, n));
+          if (!(await vault.exists(candidate))) {
+            own.create(candidate);
+            await vault.writeBinary(candidate, bytes);
+            path = candidate;
+            count += 1;
+            this.result.attachments.downloaded += 1;
+            break;
+          }
+          const existing = await vault.readBinary(candidate);
+          if (existing !== null && (await sha256(existing)) === digest) {
+            path = candidate;
+            break;
+          }
+        }
+        index.putFile({ url: ref.url, pageId, path, sha256: digest, downloaded: true });
+        this.downloaded.add(ref.url);
+      } catch (error) {
+        this.error(`Could not download ${ref.name}: ${messageOf(error)}`, { pageId });
+      }
+    }
+    return count;
+  }
+
+  /** Keeps a note's own version in the conflicts folder beside the root; its path. */
+  private async conflictCopy(path: string, text: string): Promise<string> {
+    const { vault } = this.ctx;
+    const date = new Date(this.ctx.now());
+    const stamp = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}-${pad(date.getMinutes())}`;
+    const folder = joinPath(parentOf(this.root), `${nameOf(this.root)} conflicts`);
+    for (let n = 1; ; n += 1) {
+      const candidate = joinPath(folder, `${fileWithSuffix(`${stemOf(path)} (${stamp})`, n)}.md`);
+      if (await vault.exists(candidate)) continue;
+      this.ctx.own.create(candidate);
+      await vault.write(candidate, text, null);
+      return candidate;
+    }
+  }
+
+  /** Sends a note to the trash for a page trashed or gone, its changes kept first. */
+  private async trashNote(record: PageRecord, reason: "trashed" | "gone"): Promise<void> {
+    const { vault, index, own } = this.ctx;
+    const note = this.notes.get(record.id);
+    if (note !== undefined) {
+      let copy: string | undefined;
+      if (note.kind === "dirty" || note.kind === "no-base") {
+        copy = await this.conflictCopy(record.path, note.text);
+        this.result.conflicts.push({
+          kind: "copy",
+          pageId: record.id,
+          path: record.path,
+          copy,
+          reason,
+        });
+      }
+      own.delete(record.path);
+      await vault.trash(record.path);
+      await this.dropEmptyFolder(record.path.slice(0, -3));
+      this.result.pulled.push({ pageId: record.id, path: record.path, kind: "trashed" });
+    }
+    index.removePage(record.id);
+    this.notes.delete(record.id);
+    this.toTrash.delete(record.id);
+    await this.ctx.bases.prune(record.id, null);
+  }
+
+  // Pushing.
+
+  /** Makes a page for each new note of the workspace, parents first. */
+  private async createPages(workspace: WorkspaceRecord): Promise<void> {
+    const { state, vault } = this.ctx;
+    const base = joinPath(this.root, workspace.folder);
+    const paths = [...this.unknown]
+      .filter((path) => within(path, base))
+      .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
+    // A create sent before whose note is gone is not sent again.
+    state.inflight = state.inflight.filter(
+      (entry) =>
+        entry.kind !== "create" || entry.workspaceId !== workspace.id || paths.includes(entry.path),
+    );
+    for (const path of paths) {
+      this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
+      const place = this.placeOf(path, null);
+      if (place === null || place.parent === null) {
+        this.error(
+          `${path} is not in a teamspace's folder or under a page, so it has no place in Neon.`,
+          { path },
+        );
+        continue;
+      }
+      const text = await vault.read(path);
+      if (text === null) continue;
+      try {
+        await this.createPage(workspace, path, place.parent, place.title, text);
+        this.unknown.delete(path);
+      } catch (error) {
+        this.error(`Could not make a page of ${path}: ${messageOf(error)}`, {
+          path,
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
+    }
+  }
+
+  private async createPage(
+    workspace: WorkspaceRecord,
+    path: string,
+    parent: ParentKey,
+    title: string,
+    text: string,
+  ): Promise<void> {
+    const { api, state, index } = this.ctx;
+    let inflight = state.inflight.find(
+      (entry): entry is Extract<Inflight, { kind: "create" }> =>
+        entry.kind === "create" && entry.path === path,
+    );
+    const missing = new Set<string>();
+    const pushed = pushNote(this.codec, text, null, path, "", missing);
+    if (inflight !== undefined && this.ctx.now() - inflight.at > KEY_LIFETIME) {
+      // Its key may be forgotten: a page made by it would show in the listing.
+      const made = Object.values(workspace.pages).find(
+        (page) =>
+          page.title === inflight!.title && page.parent === parent && index.page(page.id) === null,
+      );
+      state.inflight = state.inflight.filter((entry) => entry !== inflight);
+      if (made !== undefined) {
+        const page = await this.markdown(made.id);
+        index.putPage(this.newRecord(made.id, workspace.id, made, path, page, await sha256(text)));
+        await this.ctx.bases.put(made.id, page.revision, page.markdown);
+        this.notes.set(made.id, { kind: "dirty", text });
+        return;
+      }
+      inflight = undefined;
+    }
+    if (inflight === undefined) {
+      inflight = {
+        kind: "create",
+        ref: this.ctx.newRef(),
+        path,
+        workspaceId: workspace.id,
+        place: placeOf(parent),
+        title,
+        // With attachments to upload first, the page starts empty and takes the note by a merge.
+        markdown: missing.size > 0 ? "" : pushed,
+        at: this.ctx.now(),
+      };
+      state.inflight.push(inflight);
+      await this.ctx.save();
+    }
+    const request = inflight;
+    let made;
+    try {
+      made = await this.retry(() =>
+        api.createPage(request.workspaceId, request.place, {
+          title: request.title,
+          ...(request.markdown === "" ? {} : { markdown: request.markdown }),
+          client_ref: request.ref,
+        }),
+      );
+    } catch (error) {
+      // Refused for good: the next sync starts afresh. Anything else may have made the page,
+      // so the request stays written down, to be sent again with its key.
+      if (error instanceof NeonApiError && !error.transient && error.status !== 409) {
+        state.inflight = state.inflight.filter((entry) => entry !== request);
+      }
+      throw error;
+    }
+    const page = await this.retry(() => api.pageMarkdown(made.id));
+    await this.ctx.bases.put(made.id, page.revision, page.markdown);
+    const remote: RemotePage = {
+      id: made.id,
+      kind: made.kind,
+      parent,
+      space: parent.startsWith("page:")
+        ? (workspace.pages[parent.slice(5)]?.space ?? parent)
+        : parent,
+      position: made.position ?? "",
+      title: made.title,
+      access: made.access,
+      contentSeq: 0,
+      trashed: false,
+    };
+    workspace.pages[made.id] = remote;
+    const record: PageRecord = {
+      ...this.newRecord(made.id, workspace.id, remote, path, page, await sha256(text)),
+      parent: placeParent(request.place),
+      title: request.title,
+      contentSeq: null,
+    };
+    index.putPage(record);
+    state.inflight = state.inflight.filter((entry) => entry !== request);
+    await this.ctx.save();
+    this.result.pushed.push({ pageId: made.id, path, kind: "created" });
+    // The note takes what Neon made of it; with attachments, or a note changed since the
+    // request was first written down, a merge sends the rest.
+    const current = await this.readNote(path);
+    if (current === null) return;
+    if (missing.size > 0 || request.markdown !== pushed || current !== text) {
+      this.notes.set(made.id, { kind: "dirty", text: current });
+      return;
+    }
+    const note = pullNote(this.codec, page.markdown, text, path, made.id);
+    if (note !== text && (await this.writeNote(path, note, text))) {
+      index.putPage({ ...record, stamp: await sha256(note) });
+    }
+    this.notes.set(made.id, { kind: "clean", text: note });
+  }
+
+  /** Sends the renames and moves made here, and moves a note back when Neon refuses. */
+  private async pushPlaces(
+    workspace: WorkspaceRecord,
+    changes: readonly PlaceChange[],
+  ): Promise<void> {
+    const { api, index, vault, own } = this.ctx;
+    for (const change of changes) {
+      const record = index.page(change.id);
+      if (record === null) continue;
+      const local = this.placeOf(record.path, record);
+      if (local === null || local.parent === null) continue;
+      try {
+        if (local.parent !== record.parent) {
+          if (local.workspaceId !== workspace.id) {
+            throw new NeonApiError(400, "invalid_input", "A page moves within its workspace only.");
+          }
+          await this.retry(() => api.movePage(record.id, placeOf(local.parent!)));
+        }
+        if (local.title !== record.title)
+          await this.retry(() => api.renamePage(record.id, local.title));
+        index.putPage({
+          ...record,
+          parent: local.parent,
+          title: local.title,
+          syncedPath: record.path,
+        });
+        const remote = workspace.pages[record.id];
+        if (remote !== undefined)
+          workspace.pages[record.id] = { ...remote, parent: local.parent, title: local.title };
+        this.result.pushed.push({
+          pageId: record.id,
+          path: record.path,
+          kind: local.parent !== record.parent ? "moved" : "renamed",
+        });
+      } catch (error) {
+        // Neon refused: the note goes back where it was.
+        let back = record.syncedPath;
+        if ((await vault.exists(back)) || index.pageAt(back) !== null) back = record.path;
+        if (back !== record.path) {
+          own.rename(record.path, back);
+          await vault.rename(record.path, back);
+        }
+        index.putPage({ ...record, path: back, syncedPath: back });
+        this.error(
+          `Neon did not take the move of ${record.path}: ${messageOf(error)}. The note is back at ${back}.`,
+          {
+            path: back,
+            pageId: record.id,
+            ...(error instanceof NeonApiError ? { code: error.code } : {}),
+          },
+        );
+      }
+    }
+  }
+
+  /** Merges each note changed here into its page. */
+  private async mergeNotes(workspace: WorkspaceRecord): Promise<void> {
+    const { index } = this.ctx;
+    const ids = index
+      .pages()
+      .filter(
+        (record) =>
+          record.workspaceId === workspace.id && this.notes.get(record.id)?.kind === "dirty",
+      )
+      .map((record) => record.id);
+    let done = 0;
+    for (const id of ids) {
+      const record = index.page(id);
+      if (record === null) continue;
+      this.ctx.progress({ phase: "push", done, total: ids.length, path: record.path });
+      try {
+        await this.mergeNote(workspace, record);
+      } catch (error) {
+        this.error(`Could not push ${record.path}: ${messageOf(error)}`, {
+          path: record.path,
+          pageId: id,
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
+      done += 1;
+    }
+  }
+
+  private async mergeNote(workspace: WorkspaceRecord, record: PageRecord): Promise<void> {
+    const { api, index, bases } = this.ctx;
+    const text = await this.readNote(record.path);
+    if (text === null) return;
+    const base = await bases.get(record.id, record.revision);
+    if (base === null) {
+      await this.takeNeons(workspace, record, text, "no-base");
+      return;
+    }
+    const missing = new Set<string>();
+    pushNote(this.codec, text, base, record.path, record.id, missing);
+    if (missing.size > 0) await this.upload(record, missing);
+    const pushed = pushNote(this.codec, text, base, record.path, record.id);
+    if (sameAsBase(pushed, base)) {
+      index.putPage({ ...record, stamp: await sha256(text) });
+      return;
+    }
+    const ref = this.ctx.newRef();
+    let answer;
+    try {
+      answer = await this.retry(() =>
+        api.editMarkdown(record.id, {
+          operations: [{ op: "merge", base, markdown: pushed }],
+          client_ref: ref,
+        }),
+      );
+    } catch (error) {
+      if (error instanceof NeonApiError) {
+        if (error.code === "base_unrelated")
+          return this.takeNeons(workspace, record, text, "base-unrelated");
+        if (error.status === 403) return this.takeNeons(workspace, record, text, "view-only");
+        if (error.status === 404) return this.takeNeons(workspace, record, text, "gone");
+      }
+      throw error;
+    }
+    const markdown =
+      answer.markdown ?? (await this.retry(() => api.pageMarkdown(record.id))).markdown;
+    const revision = answer.markdown_revision ?? answer.revision ?? record.revision;
+    const results = answer.results[0];
+    this.result.pushed.push({
+      pageId: record.id,
+      path: record.path,
+      kind: "merged",
+      blocks: {
+        changed: results?.changed?.length ?? results?.replaced ?? 0,
+        added: results?.added.length ?? 0,
+        removed: results?.removed ?? 0,
+        moved: results?.moved?.length ?? 0,
+      },
+    });
+    for (const conflict of results?.conflicts ?? []) {
+      this.result.conflicts.push({
+        kind: "block",
+        pageId: record.id,
+        path: record.path,
+        conflict: conflict.kind,
+        blockId: conflict.block_id,
+        threadId: conflict.thread_id ?? null,
+      });
+    }
+    await bases.put(record.id, revision, markdown);
+    if (revision === record.revision) {
+      // Neon's page is as it was: the note differs in its writing alone, which stays.
+      index.putPage({ ...record, stamp: await sha256(text) });
+      this.notes.set(record.id, { kind: "clean", text });
+      return;
+    }
+    // The merged page comes back into the note. When the person typed meanwhile, Neon's changes
+    // go in around what they typed, which the next sync sends; when both touched the same lines,
+    // the note keeps its base, and the next sync merges it again, which changes nothing twice.
+    await this.download(workspace, record.id, markdown);
+    const note = pullNote(this.codec, markdown, text, record.path, record.id);
+    const current = await this.readNote(record.path);
+    const merged =
+      current === null ? null : current === text ? note : mergeTexts(text, current, note);
+    if (
+      current === null ||
+      merged === null ||
+      !(await this.writeNote(record.path, merged, current))
+    ) {
+      this.result.waiting.push(record.path);
+      return;
+    }
+    if (merged !== note) this.result.waiting.push(record.path);
+    const stamp = await sha256(note);
+    index.putPage({
+      ...record,
+      revision,
+      stamp,
+      previousStamps: [record.stamp, ...record.previousStamps]
+        .filter((entry) => entry !== stamp)
+        .slice(0, 3),
+    });
+    await bases.prune(record.id, revision);
+    this.notes.set(
+      record.id,
+      merged === note ? { kind: "clean", text: note } : { kind: "dirty", text: merged },
+    );
+  }
+
+  /** The note's version goes to the conflicts folder, and Neon's takes its place. */
+  private async takeNeons(
+    workspace: WorkspaceRecord,
+    record: PageRecord,
+    text: string,
+    reason: "no-base" | "base-unrelated" | "view-only" | "gone",
+  ): Promise<void> {
+    const { api, index, bases } = this.ctx;
+    const copy = await this.conflictCopy(record.path, text);
+    this.result.conflicts.push({
+      kind: "copy",
+      pageId: record.id,
+      path: record.path,
+      copy,
+      reason,
+    });
+    let page: PageMarkdown;
+    try {
+      page = await this.retry(() => api.pageMarkdown(record.id));
+    } catch (error) {
+      if (error instanceof NeonApiError && error.status === 404) {
+        await this.trashNote(record, "gone");
+        return;
+      }
+      throw error;
+    }
+    await this.download(workspace, record.id, page.markdown);
+    const note = pullNote(this.codec, page.markdown, text, record.path, record.id);
+    await this.writeNote(record.path, note);
+    await bases.put(record.id, page.revision, page.markdown);
+    await bases.prune(record.id, page.revision);
+    const stamp = await sha256(note);
+    index.putPage({ ...record, revision: page.revision, stamp, contentSeq: null });
+    this.notes.set(record.id, { kind: "clean", text: note });
+  }
+
+  /** Uploads local files a note links to that its page has no copy of in Neon yet. */
+  private async upload(record: PageRecord, paths: ReadonlySet<string>): Promise<void> {
+    const { api, vault, state, index } = this.ctx;
+    for (const path of paths) {
+      const bytes = await vault.readBinary(path);
+      if (bytes === null) continue;
+      const name = nameOf(path);
+      let entry = state.inflight.find(
+        (item): item is Extract<Inflight, { kind: "upload" }> =>
+          item.kind === "upload" && item.pageId === record.id && item.path === path,
+      );
+      if (entry === undefined) {
+        entry = {
+          kind: "upload",
+          ref: this.ctx.newRef(),
+          pageId: record.id,
+          path,
+          name,
+          fileKind: fileKind(path),
+          at: this.ctx.now(),
+        };
+        state.inflight.push(entry);
+        await this.ctx.save();
+      }
+      const send = async (item: Extract<Inflight, { kind: "upload" }>) =>
+        this.retry(() =>
+          api.uploadFile(record.id, { name: item.name, bytes }, item.fileKind, item.ref),
+        );
+      let uploaded;
+      try {
+        uploaded = await send(entry);
+      } catch (error) {
+        if (!(error instanceof NeonApiError)) throw error;
+        // A type the kind does not take goes as a file; a file changed since its first try, anew.
+        if (
+          (error.status === 415 && entry.fileKind !== "file") ||
+          error.code === "client_ref_reused"
+        ) {
+          const again: Extract<Inflight, { kind: "upload" }> = {
+            ...entry,
+            ref: this.ctx.newRef(),
+            fileKind: error.status === 415 ? "file" : entry.fileKind,
+          };
+          state.inflight = state.inflight.map((item) => (item === entry ? again : item));
+          await this.ctx.save();
+          entry = again;
+          uploaded = await send(again);
+        } else {
+          if (!error.transient) state.inflight = state.inflight.filter((item) => item !== entry);
+          this.error(`Could not upload ${path}: ${error.message}`, {
+            path,
+            pageId: record.id,
+            code: error.code,
+          });
+          continue;
+        }
+      }
+      index.putFile({
+        url: uploaded.url,
+        pageId: record.id,
+        path,
+        sha256: uploaded.sha256,
+        downloaded: false,
+      });
+      state.inflight = state.inflight.filter((item) => item !== entry);
+      this.result.attachments.uploaded += 1;
+      await this.ctx.save();
+    }
+  }
+
+  /** Trashes the pages of notes deleted here, once their grace passed; a parent asks first. */
+  private async trashPages(workspace: WorkspaceRecord): Promise<void> {
+    const { api, index } = this.ctx;
+    for (const id of [...this.toTrash]) {
+      const record = index.page(id);
+      if (record === null || record.workspaceId !== workspace.id) continue;
+      const children = Object.values(workspace.pages).some(
+        (page) => page.parent === `page:${id}` && !page.trashed,
+      );
+      if (children) {
+        this.ask({ kind: "deleted-parent", pageId: id, path: record.path, title: record.title });
+        continue;
+      }
+      try {
+        await this.retry(() => api.trashPage(id));
+      } catch (error) {
+        if (!(error instanceof NeonApiError) || (error.status !== 403 && error.status !== 404)) {
+          this.error(`Could not trash ${record.title} in Neon: ${messageOf(error)}`, {
+            path: record.path,
+            pageId: id,
+          });
+          continue;
+        }
+      }
+      index.removePage(id);
+      await this.ctx.bases.prune(id, null);
+      const remote = workspace.pages[id];
+      if (remote !== undefined) workspace.pages[id] = { ...remote, trashed: true };
+      this.toTrash.delete(id);
+      this.result.pushed.push({ pageId: id, path: record.path, kind: "trashed" });
+    }
+  }
+}
+
+/** The parent a place names. */
+function placeParent(place: Place): ParentKey {
+  if ("parent_id" in place) return `page:${place.parent_id}`;
+  if ("teamspace_id" in place) return `teamspace:${place.teamspace_id}`;
+  return "private";
+}

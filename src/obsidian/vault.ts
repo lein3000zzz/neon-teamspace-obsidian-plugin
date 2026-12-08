@@ -1,9 +1,9 @@
-import { TFile, TFolder, normalizePath, type App } from "obsidian";
+import { MarkdownView, TFile, TFolder, normalizePath, type App } from "obsidian";
 
 import type { LinkResolver } from "../sync/links";
-import type { FolderListing, VaultAdapter } from "../sync/vault";
+import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../sync/vault";
 
-/** The vault through Obsidian's Vault and FileManager APIs. */
+/** The vault through Obsidian's Vault and FileManager APIs, and open notes through their editors. */
 export class ObsidianVault implements VaultAdapter {
   constructor(private readonly app: App) {}
 
@@ -90,6 +90,30 @@ export class ObsidianVault implements VaultAdapter {
   async trash(path: string): Promise<void> {
     const found = this.app.vault.getAbstractFileByPath(normalizePath(path));
     if (found !== null) await this.app.fileManager.trashFile(found);
+  }
+
+  openNote(path: string): OpenNote | null {
+    const normal = normalizePath(path);
+    for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (!(view instanceof MarkdownView) || view.file?.path !== normal) continue;
+      const editor = view.editor;
+      return {
+        text: () => editor.getValue(),
+        apply: (changes: readonly TextChange[]) => {
+          if (changes.length === 0) return;
+          // One transaction: its changes all name places in the text as it was before them.
+          editor.transaction({
+            changes: changes.map((change) => ({
+              from: editor.offsetToPos(change.from),
+              to: editor.offsetToPos(change.to),
+              text: change.text,
+            })),
+          });
+        },
+      };
+    }
+    return null;
   }
 }
 

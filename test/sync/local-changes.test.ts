@@ -1,0 +1,242 @@
+import { describe, expect, it } from "vitest";
+
+import { DELETE_GRACE } from "../../src/sync/engine";
+import { harness, settle } from "../fixtures/sync";
+
+const GENERAL = "Neon/Acme/General";
+
+async function twoPages() {
+  const h = harness();
+  const { neon, workspace, teamspace } = h;
+  const a = neon.addPage(workspace, { teamspace_id: teamspace }, "Alpha", "Alpha's text here");
+  const b = neon.addPage(workspace, { teamspace_id: teamspace }, "Beta", "Beta links to [[Alpha]]");
+  await h.engine.sync();
+  return { h, a, b };
+}
+
+describe("renames and moves made in the vault", () => {
+  it("renames the page, from the vault's event", async () => {
+    const { h, a } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha renamed.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha renamed.md`);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.pages.get(a)!.title).toBe("Alpha renamed");
+    expect(result.pushed).toEqual([expect.objectContaining({ kind: "renamed", pageId: a })]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha renamed.md`, `${GENERAL}/Beta.md`]);
+  });
+
+  it("moves the page under another, from a move made while Obsidian was closed", async () => {
+    const { h, a, b } = await twoPages();
+    // No event: the scan finds the note by its text.
+    await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha/Beta.md`);
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.pages.get(b)!.parentId).toBe(a);
+    expect(result.pushed).toEqual([expect.objectContaining({ kind: "moved", pageId: b })]);
+  });
+
+  it("makes a page of a new folder a note is moved into, then moves the note's page under it", async () => {
+    const { h, b } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Projects/Beta.md`);
+    h.engine.noteRenamed(`${GENERAL}/Beta.md`, `${GENERAL}/Projects/Beta.md`);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    const projects = h.neon.pageByTitle("Projects")!;
+    expect(h.neon.pages.get(b)!.parentId).toBe(projects.id);
+    expect(h.vault.notes()).toEqual([
+      `${GENERAL}/Alpha.md`,
+      `${GENERAL}/Projects.md`,
+      `${GENERAL}/Projects/Beta.md`,
+    ]);
+  });
+
+  it("keeps a renamed note's suffix-free name when the title stays the same", async () => {
+    const { h, a } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha (3).md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha (3).md`);
+    await settle();
+
+    await h.engine.sync();
+
+    expect(h.neon.count("renamePage")).toBe(0);
+    expect(h.neon.pages.get(a)!.title).toBe("Alpha");
+    expect(h.vault.notes()).toContain(`${GENERAL}/Alpha (3).md`);
+  });
+
+  it("takes Neon's name when both renamed the page", async () => {
+    const { h, a } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Mine.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Mine.md`);
+    await settle();
+    h.neon.rename(a, "Theirs");
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.title).toBe("Theirs");
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`, `${GENERAL}/Theirs.md`]);
+    expect(result.conflicts).toEqual([expect.objectContaining({ reason: "renamed-both" })]);
+  });
+
+  it("moves a note back when Neon refuses the move", async () => {
+    const { h, b } = await twoPages();
+    const other = h.neon.addWorkspace("Other");
+    h.neon.addTeamspace(other, "Team");
+    h.settings.workspaces.push(other);
+    h.neon.addPage(other, { teamspace_id: h.neon.teamspaceList.get(other)![0]!.id }, "There", "x");
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Beta.md`, "Neon/Other/Team/Beta.md");
+    h.engine.noteRenamed(`${GENERAL}/Beta.md`, "Neon/Other/Team/Beta.md");
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([expect.objectContaining({ pageId: b })]);
+    expect(h.vault.notes()).toContain(`${GENERAL}/Beta.md`);
+    expect(h.neon.pages.get(b)!.workspaceId).toBe(h.workspace);
+  });
+
+  it("keeps links right when Neon renames the page they name", async () => {
+    const { h, a, b } = await twoPages();
+    // Beta's link is a mention of Alpha in Neon.
+    h.neon.edit(b, `Beta links to @[Alpha](page:${a})`);
+    await h.engine.sync();
+    expect(h.vault.text(`${GENERAL}/Beta.md`)).toBe("Beta links to [[Alpha]]\n");
+
+    h.neon.rename(a, "Alpha prime");
+    await h.engine.sync();
+
+    expect(h.vault.text(`${GENERAL}/Beta.md`)).toBe("Beta links to [[Alpha prime|Alpha]]\n");
+    // Nothing goes back to Neon for it.
+    expect(h.neon.count("editMarkdown")).toBe(0);
+  });
+
+  it("stops syncing a note moved out of the root folder, and offers to trash its page", async () => {
+    const { h, a } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([
+      { kind: "moved-out", pageId: a, path: "Archive/Alpha.md", title: "Alpha" },
+    ]);
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+    // The page is not pulled again beside the note the person keeps.
+    expect(h.vault.notes()).toEqual(["Archive/Alpha.md", `${GENERAL}/Beta.md`]);
+
+    await h.engine.resolve(result.ask[0]!, "trash");
+    expect(h.neon.pages.get(a)!.trashed).toBe(true);
+    expect(await h.engine.askList()).toEqual([]);
+  });
+});
+
+describe("deletes made in the vault", () => {
+  it("trashes the page at the next sync once the grace passed", async () => {
+    const { h, a } = await twoPages();
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+
+    // Within the grace, nothing goes to the trash.
+    const early = await h.engine.sync();
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+    expect(early.ask).toEqual([]);
+
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+    const result = await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.trashed).toBe(true);
+    expect(result.pushed).toEqual([expect.objectContaining({ kind: "trashed", pageId: a })]);
+    expect(result.ask).toEqual([]);
+  });
+
+  it("is cancelled by an undo within the grace", async () => {
+    const { h, a } = await twoPages();
+    const text = h.vault.text(`${GENERAL}/Alpha.md`)!;
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE / 2);
+    await h.vault.write(`${GENERAL}/Alpha.md`, text);
+    h.engine.noteCreated(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+    expect(h.neon.count("trashPage")).toBe(0);
+  });
+
+  it("asks about a note missing at a sync, and does what the person chooses", async () => {
+    const { h, a, b } = await twoPages();
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.vault.remove(`${GENERAL}/Beta.md`);
+
+    const result = await h.engine.sync();
+
+    expect(result.ask.map((item) => [item.kind, item.pageId])).toEqual([
+      ["missing", a],
+      ["missing", b],
+    ]);
+    expect(h.neon.count("trashPage")).toBe(0);
+
+    await h.engine.resolve(result.ask[0]!, "restore");
+    expect(h.vault.text(`${GENERAL}/Alpha.md`)).toBe("Alpha's text here\n");
+    await h.engine.resolve(result.ask[1]!, "unlink");
+    expect(await h.engine.askList()).toEqual([]);
+
+    const after = await h.engine.sync();
+    expect(after.ask).toEqual([]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha.md`]);
+    expect(h.neon.pages.get(b)!.trashed).toBe(false);
+  });
+
+  it("always asks before trashing a page with sub-pages", async () => {
+    const { h, a } = await twoPages();
+    h.neon.addPage(h.workspace, { parent_id: a }, "Child", "c");
+    await h.engine.sync();
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+    expect(result.ask).toEqual([expect.objectContaining({ kind: "deleted-parent", pageId: a })]);
+    await h.engine.resolve(result.ask[0]!, "trash");
+    expect(h.neon.pages.get(a)!.trashed).toBe(true);
+
+    // The sub-page follows into the trash at the next sync.
+    await h.engine.sync();
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`]);
+  });
+
+  it("asks again, rather than trashing, when the plugin stopped within the grace", async () => {
+    const { h, a } = await twoPages();
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.restart();
+    h.timers.advance(DELETE_GRACE);
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+    expect(result.ask).toEqual([expect.objectContaining({ kind: "missing", pageId: a })]);
+  });
+});

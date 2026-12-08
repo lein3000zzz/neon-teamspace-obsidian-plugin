@@ -1,38 +1,66 @@
 /**
- * What a device knows of each synced page: where its note is, and the revision of the page the
- * note was last written from or sent as. The sync engine keeps it per vault, server and person,
- * in the plugin's folder; the base texts a merge needs go in a store of their own.
+ * What a device knows of each synced page: where its note is, where the page is in Neon, and
+ * the revision of the page the note was last written from or sent as. The sync engine keeps it
+ * per device in the plugin's folder (see `state.ts`); the base texts a merge needs go in a store
+ * of their own, by page and revision.
  */
 
-import type { PageKind } from "../api/types";
+import type { PageAccess, PageKind } from "../api/types";
+
+/**
+ * Where a page is in Neon: under a page, `page:<id>`; at the top of a teamspace,
+ * `teamspace:<id>`; or among the person's private pages, `private`.
+ */
+export type ParentKey = `page:${string}` | `teamspace:${string}` | "private";
 
 /** One page, as this device last synced it. */
 export interface PageRecord {
   id: string;
   workspaceId: string;
   kind: PageKind;
-  /** The note's path in the vault, `.md` included. */
+  /** The note's path in the vault, `.md` included, as the vault's events left it. */
   path: string;
-  /** The page's title, which the note's name follows. */
+  /**
+   * The path the sync last put the note at or found it at. When `path` differs, the person
+   * renamed or moved the note since, which the next sync sends to Neon.
+   */
+  syncedPath: string;
+  /** The page's title in Neon as last synced. */
   title: string;
-  /** The revision of the page the note matches. */
+  /** Where the page is in Neon as last synced. */
+  parent: ParentKey;
+  /** What the person may do with the page. */
+  access: PageAccess;
+  /** The revision of the page the note matches: its base. */
   revision: string;
-  /** The content sequence of the page at that revision, when the server gives one. */
+  /** The content sequence of the page at that revision, when the listing gave one. */
   contentSeq: number | null;
   /**
-   * The revision written into the note last, so a stale editor buffer saved over a newer
-   * pull is told apart from a deliberate edit.
+   * The fingerprint of the note's text as the sync last wrote or checked it. A note with
+   * another is read again to find whether it changed.
    */
   stamp: string;
+  /**
+   * The fingerprints of texts the sync wrote into the note before, newest first: a note that
+   * holds one of them again is an older copy come back, from a backup or a stale editor, and
+   * is never sent.
+   */
+  previousStamps: string[];
+  /** The paths the note had before, newest first, which links written before still name. */
+  formerPaths: string[];
 }
 
 /** An attachment, as this device last synced it. */
 export interface FileRecord {
   /** Its URL on the server, `/api/v1/files/<id>`. */
   url: string;
+  /** The page it belongs to, whose access it follows. */
   pageId: string;
+  /** The file in the vault. Several pages' copies of one local file share it. */
   path: string;
   sha256: string;
+  /** Whether the sync downloaded it; false for a file of the person's own it uploaded. */
+  downloaded: boolean;
 }
 
 /** The index of what is synced, by id and by path. Paths compare exactly, case included. */
@@ -43,21 +71,51 @@ export interface IndexStore {
   putPage(record: PageRecord): void;
   removePage(id: string): void;
   file(url: string): FileRecord | null;
+  /** The first attachment at a path, or null. */
   fileAt(path: string): FileRecord | null;
+  /** Every attachment at a path: a local file uploaded to several pages has one for each. */
+  filesAt(path: string): FileRecord[];
+  files(): FileRecord[];
   putFile(record: FileRecord): void;
   removeFile(url: string): void;
 }
 
-/** The text of each page as it was last synced, the base of a three-way merge. */
+/** The text of each page as it was last synced, at a revision: the base of a three-way merge. */
 export interface BaseStore {
-  get(pageId: string): Promise<string | null>;
-  put(pageId: string, markdown: string): Promise<void>;
-  delete(pageId: string): Promise<void>;
+  get(pageId: string, revision: string): Promise<string | null>;
+  put(pageId: string, revision: string, markdown: string): Promise<void>;
+  /** Deletes the page's bases but the one at `keep`, or all of them when it is null. */
+  prune(pageId: string, keep: string | null): Promise<void>;
+}
+
+/** Base texts in memory, for the tests. */
+export class MemoryBases implements BaseStore {
+  readonly texts = new Map<string, string>();
+
+  private static key(pageId: string, revision: string): string {
+    return `${pageId} ${revision}`;
+  }
+
+  get(pageId: string, revision: string): Promise<string | null> {
+    return Promise.resolve(this.texts.get(MemoryBases.key(pageId, revision)) ?? null);
+  }
+
+  put(pageId: string, revision: string, markdown: string): Promise<void> {
+    this.texts.set(MemoryBases.key(pageId, revision), markdown);
+    return Promise.resolve();
+  }
+
+  prune(pageId: string, keep: string | null): Promise<void> {
+    const kept = keep === null ? null : MemoryBases.key(pageId, keep);
+    for (const key of [...this.texts.keys()]) {
+      if (key.startsWith(`${pageId} `) && key !== kept) this.texts.delete(key);
+    }
+    return Promise.resolve();
+  }
 }
 
 /** What the index saves, to restore it at the next start. */
 export interface IndexSnapshot {
-  version: 1;
   pages: PageRecord[];
   files: FileRecord[];
 }
@@ -66,8 +124,8 @@ export interface IndexSnapshot {
 export class MemoryIndex implements IndexStore {
   private readonly byId = new Map<string, PageRecord>();
   private readonly byPath = new Map<string, string>();
-  private readonly files = new Map<string, FileRecord>();
-  private readonly filePaths = new Map<string, string>();
+  private readonly byUrl = new Map<string, FileRecord>();
+  private readonly filePaths = new Map<string, Set<string>>();
 
   constructor(snapshot?: IndexSnapshot | null) {
     for (const record of snapshot?.pages ?? []) this.putPage(record);
@@ -75,7 +133,8 @@ export class MemoryIndex implements IndexStore {
   }
 
   page(id: string): PageRecord | null {
-    return this.byId.get(id) ?? null;
+    const record = this.byId.get(id);
+    return record === undefined ? null : copyPage(record);
   }
 
   pageAt(path: string): PageRecord | null {
@@ -84,17 +143,17 @@ export class MemoryIndex implements IndexStore {
   }
 
   pages(): PageRecord[] {
-    return [...this.byId.values()];
+    return [...this.byId.values()].map(copyPage);
   }
 
   putPage(record: PageRecord): void {
     const previous = this.byId.get(record.id);
-    if (previous && this.byPath.get(previous.path) === record.id) this.byPath.delete(previous.path);
     const holder = this.byPath.get(record.path);
     if (holder !== undefined && holder !== record.id) {
       throw new Error(`Two pages cannot share the note ${record.path}.`);
     }
-    this.byId.set(record.id, { ...record });
+    if (previous && this.byPath.get(previous.path) === record.id) this.byPath.delete(previous.path);
+    this.byId.set(record.id, copyPage(record));
     this.byPath.set(record.path, record.id);
   }
 
@@ -106,34 +165,50 @@ export class MemoryIndex implements IndexStore {
   }
 
   file(url: string): FileRecord | null {
-    return this.files.get(url) ?? null;
+    const record = this.byUrl.get(url);
+    return record === undefined ? null : { ...record };
   }
 
   fileAt(path: string): FileRecord | null {
-    const url = this.filePaths.get(path);
-    return url === undefined ? null : this.file(url);
+    return this.filesAt(path)[0] ?? null;
+  }
+
+  filesAt(path: string): FileRecord[] {
+    return [...(this.filePaths.get(path) ?? [])].flatMap((url) => {
+      const record = this.file(url);
+      return record === null ? [] : [record];
+    });
+  }
+
+  files(): FileRecord[] {
+    return [...this.byUrl.values()].map((record) => ({ ...record }));
   }
 
   putFile(record: FileRecord): void {
-    const previous = this.files.get(record.url);
-    if (previous && this.filePaths.get(previous.path) === record.url)
-      this.filePaths.delete(previous.path);
-    const holder = this.filePaths.get(record.path);
-    if (holder !== undefined && holder !== record.url) {
-      throw new Error(`Two attachments cannot share the file ${record.path}.`);
-    }
-    this.files.set(record.url, { ...record });
-    this.filePaths.set(record.path, record.url);
+    const previous = this.byUrl.get(record.url);
+    if (previous) this.filePaths.get(previous.path)?.delete(record.url);
+    this.byUrl.set(record.url, { ...record });
+    const urls = this.filePaths.get(record.path) ?? new Set<string>();
+    urls.add(record.url);
+    this.filePaths.set(record.path, urls);
   }
 
   removeFile(url: string): void {
-    const previous = this.files.get(url);
+    const previous = this.byUrl.get(url);
     if (!previous) return;
-    this.files.delete(url);
-    if (this.filePaths.get(previous.path) === url) this.filePaths.delete(previous.path);
+    this.byUrl.delete(url);
+    this.filePaths.get(previous.path)?.delete(url);
   }
 
   snapshot(): IndexSnapshot {
-    return { version: 1, pages: this.pages(), files: [...this.files.values()] };
+    return { pages: this.pages(), files: this.files() };
   }
+}
+
+function copyPage(record: PageRecord): PageRecord {
+  return {
+    ...record,
+    previousStamps: [...record.previousStamps],
+    formerPaths: [...record.formerPaths],
+  };
 }

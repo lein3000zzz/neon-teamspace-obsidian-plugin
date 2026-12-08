@@ -1,0 +1,204 @@
+import { describe, expect, it } from "vitest";
+
+import { harness } from "../fixtures/sync";
+
+describe("the first sync", () => {
+  it("lays out teamspaces, private pages and sub-pages, after asking with counts", async () => {
+    const h = harness();
+    const { neon, workspace, teamspace } = h;
+    const roadmap = neon.addPage(
+      workspace,
+      { teamspace_id: teamspace },
+      "Roadmap",
+      "# Plan\n\nShip it",
+    );
+    neon.addPage(workspace, { parent_id: roadmap }, "Q1 plan", "Goals");
+    neon.addPage(workspace, { private: true }, "Diary", "Dear diary");
+    const other = neon.addTeamspace(workspace, "Elsewhere", false);
+    neon.addPage(workspace, { teamspace_id: other }, "Not mine", "Hidden");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.plans).toHaveLength(1);
+    expect({ ...h.plans[0], bytes: 0 }).toEqual({
+      notes: 3,
+      attachments: 0,
+      bytes: 0,
+      existing: 0,
+    });
+    expect(h.plans[0]!.bytes).toBeGreaterThan(0);
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Roadmap.md",
+      "Neon/Acme/General/Roadmap/Q1 plan.md",
+      "Neon/Acme/Private/Diary.md",
+    ]);
+    expect(h.vault.text("Neon/Acme/General/Roadmap.md")).toBe("# Plan\n\nShip it\n");
+    expect(result.pulled.map((change) => change.kind)).toEqual(["created", "created", "created"]);
+  });
+
+  it("writes nothing when the person declines it, and asks again next time", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+    h.answer.yes = false;
+
+    const result = await h.engine.sync();
+
+    expect(result.ran).toBe(false);
+    expect(h.vault.notes()).toEqual([]);
+    h.answer.yes = true;
+    await h.engine.sync();
+    expect(h.plans).toHaveLength(2);
+    expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md"]);
+  });
+
+  it("asks again for a workspace chosen later, and leaves it out when declined", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+    await h.engine.sync();
+    const other = h.neon.addWorkspace("Other");
+    h.neon.addPage(other, { teamspace_id: h.neon.addTeamspace(other, "Team") }, "There", "x");
+    h.settings.workspaces.push(other);
+    h.answer.yes = false;
+
+    const declined = await h.engine.sync();
+
+    expect(h.plans).toHaveLength(2);
+    expect(h.plans[1]!.notes).toBe(1);
+    expect(declined.errors).toEqual([]);
+    expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md"]);
+    h.answer.yes = true;
+    await h.engine.sync();
+    expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md", "Neon/Other/Team/There.md"]);
+  });
+
+  it("does nothing on a device that does not sync", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+    h.settings.syncs = false;
+
+    const result = await h.engine.sync();
+
+    expect(result.ran).toBe(false);
+    expect(result.errors[0]?.message).toMatch(/does not sync/);
+    expect(h.neon.calls).toEqual([]);
+  });
+});
+
+describe("pulling", () => {
+  it("brings a teammate's edit into a note, keeping its comments and front matter", async () => {
+    const h = harness();
+    const id = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Notes",
+      "The first one\n\nTwo",
+    );
+    await h.engine.sync();
+    const path = "Neon/Acme/General/Notes.md";
+    // Front matter and comments are the note's own, which Neon never sees.
+    await h.vault.write(path, "---\ntags: [a]\n---\nThe first one\n\n%%mine%%\n\nTwo\n");
+    h.neon.edit(id, "The first one\n\nTwo, edited");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.vault.text(path)).toBe(
+      "---\ntags: [a]\n---\nThe first one\n\n%%mine%%\n\nTwo, edited\n",
+    );
+    expect(h.neon.count("editMarkdown")).toBe(0);
+  });
+
+  it("follows renames and moves made in Neon, sub-page folders with them", async () => {
+    const h = harness();
+    const { neon, workspace, teamspace } = h;
+    const a = neon.addPage(workspace, { teamspace_id: teamspace }, "A", "a");
+    const b = neon.addPage(workspace, { teamspace_id: teamspace }, "B", "b");
+    neon.addPage(workspace, { parent_id: a }, "Child", "c");
+    await h.engine.sync();
+
+    neon.rename(a, "Alpha");
+    neon.move(b, { parent_id: a });
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Alpha.md",
+      "Neon/Acme/General/Alpha/B.md",
+      "Neon/Acme/General/Alpha/Child.md",
+    ]);
+    expect(h.vault.folders.has("Neon/Acme/General/A")).toBe(false);
+  });
+
+  it("keeps two pages of one title apart, and a suffix stays until the title changes", async () => {
+    const h = harness();
+    const { neon, workspace, teamspace } = h;
+    const first = neon.addPage(workspace, { teamspace_id: teamspace }, "Notes", "first");
+    const second = neon.addPage(workspace, { teamspace_id: teamspace }, "notes", "second");
+    await h.engine.sync();
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Notes.md",
+      "Neon/Acme/General/notes (2).md",
+    ]);
+
+    neon.rename(first, "Old notes");
+    await h.engine.sync();
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Old notes.md",
+      "Neon/Acme/General/notes (2).md",
+    ]);
+
+    neon.rename(second, "Fresh");
+    await h.engine.sync();
+    expect(h.vault.notes()).toEqual([
+      "Neon/Acme/General/Fresh.md",
+      "Neon/Acme/General/Old notes.md",
+    ]);
+  });
+
+  it("writes a note open in an editor through the editor, by its changes alone", async () => {
+    const h = harness();
+    const id = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Notes",
+      "One\n\nTwo\n\nThree",
+    );
+    await h.engine.sync();
+    const path = "Neon/Acme/General/Notes.md";
+    const editor = h.vault.open(path);
+    const writes = h.vault.writes.length;
+    h.neon.edit(id, "One\n\nTwo, edited\n\nThree");
+
+    await h.engine.sync();
+
+    expect(h.vault.writes.length).toBe(writes);
+    expect(editor.text()).toBe("One\n\nTwo, edited\n\nThree\n");
+    expect(editor.applied).toEqual([[{ from: 5, to: 9, text: "Two, edited\n" }]]);
+  });
+
+  it("sends a trashed page's note to the trash, keeping a changed note's text first", async () => {
+    const h = harness();
+    const { neon, workspace, teamspace } = h;
+    const clean = neon.addPage(workspace, { teamspace_id: teamspace }, "Clean", "c");
+    const changed = neon.addPage(workspace, { teamspace_id: teamspace }, "Changed", "c");
+    await h.engine.sync();
+    await h.vault.write("Neon/Acme/General/Changed.md", "c, and more\n");
+    neon.trash(clean);
+    neon.trash(changed);
+
+    const result = await h.engine.sync();
+
+    expect(h.vault.trashed).toEqual(["Neon/Acme/General/Clean.md", "Neon/Acme/General/Changed.md"]);
+    expect(result.conflicts).toEqual([
+      expect.objectContaining({ kind: "copy", reason: "trashed" }),
+    ]);
+    const copy = (result.conflicts[0] as { copy: string }).copy;
+    expect(copy).toMatch(/^Neon conflicts\/Changed \(/);
+    expect(h.vault.text(copy)).toBe("c, and more\n");
+
+    neon.restore(clean);
+    await h.engine.sync();
+    expect(h.vault.text("Neon/Acme/General/Clean.md")).toBe("c\n");
+  });
+});
