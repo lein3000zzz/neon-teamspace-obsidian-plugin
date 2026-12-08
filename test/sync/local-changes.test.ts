@@ -59,6 +59,28 @@ describe("renames and moves made in the vault", () => {
     ]);
   });
 
+  it("puts a new note beside the sub-pages of a page that no longer syncs under that page", async () => {
+    const { h, a } = await twoPages();
+    h.neon.addPage(h.workspace, { parent_id: a }, "Child", "c");
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    await settle();
+    await h.vault.write(`${GENERAL}/Alpha/Sibling.md`, "Next to the child");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.pageByTitle("Sibling")!.parentId).toBe(a);
+    expect([...h.neon.pages.values()].filter((page) => page.title === "Alpha")).toHaveLength(1);
+    expect(h.vault.notes()).toEqual([
+      "Archive/Alpha.md",
+      `${GENERAL}/Alpha/Child.md`,
+      `${GENERAL}/Alpha/Sibling.md`,
+      `${GENERAL}/Beta.md`,
+    ]);
+  });
+
   it("keeps a renamed note's suffix-free name when the title stays the same", async () => {
     const { h, a } = await twoPages();
     await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha (3).md`);
@@ -86,6 +108,43 @@ describe("renames and moves made in the vault", () => {
     expect(result.conflicts).toEqual([]);
     expect(h.neon.pages.get(a)!.title).toBe("Alpha here");
     expect(h.vault.notes()).toContain(`${GENERAL}/Alpha here.md`);
+  });
+
+  it("sends a rename made here and takes a move made in Neon, together", async () => {
+    const { h, a, b } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Beta here.md`);
+    h.engine.noteRenamed(`${GENERAL}/Beta.md`, `${GENERAL}/Beta here.md`);
+    await settle();
+    h.neon.move(b, { parent_id: a });
+
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.pages.get(b)).toEqual(
+      expect.objectContaining({ title: "Beta here", parentId: a }),
+    );
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha/Beta here.md`]);
+  });
+
+  it("moves a note back when Neon refuses to put a page under its own sub-page", async () => {
+    const { h, a } = await twoPages();
+    h.neon.addPage(h.workspace, { parent_id: a }, "Child", "c");
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha/Child/Alpha.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha/Child/Alpha.md`);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([expect.objectContaining({ code: "cycle", pageId: a })]);
+    expect(h.vault.notes()).toEqual([
+      `${GENERAL}/Alpha.md`,
+      `${GENERAL}/Alpha/Child.md`,
+      `${GENERAL}/Beta.md`,
+    ]);
+    const again = await h.engine.sync();
+    expect(again.errors).toEqual([]);
+    expect(again.pushed).toEqual([]);
   });
 
   it("takes Neon's name when both renamed the page", async () => {

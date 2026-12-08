@@ -575,6 +575,8 @@ export class FakeNeon implements SyncApi {
         const parent = this.page(place.parent_id);
         if (parent.workspaceId !== page.workspaceId)
           throw new NeonApiError(400, "invalid_input", "Another workspace.");
+        if (parent.id === page.id || this.isUnder(parent.id, page.id))
+          throw new NeonApiError(409, "cycle", "A page never moves under itself.");
       }
       this.move(pageId, place);
       return this.apiPage(page);

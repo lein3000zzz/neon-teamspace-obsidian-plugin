@@ -191,7 +191,7 @@ describe("the layout of a workspace", () => {
       root: "Neon",
       workspace,
       record: () => null,
-      keepPath: new Set(),
+      kept: new Map(),
       taken: () => [],
     });
     expect(laid.notes).toEqual(
@@ -259,7 +259,9 @@ describe("the layout of a workspace", () => {
       root: "Neon",
       workspace,
       record: (id) => (id === "b" ? record : null),
-      keepPath: new Set(["b"]),
+      kept: new Map([
+        ["b", { parent: "teamspace:t" as const, path: record.path, name: "Roadmap" }],
+      ]),
       taken: () => [],
     });
     expect(laid.notes.get("b")).toBe("Neon/Acme/General/Roadmap.md");

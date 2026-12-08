@@ -2,7 +2,8 @@
  * Random runs of renames, moves, edits, deletes and trashes on both sides, each followed by a
  * sync, checked against what a sync must never do: lose a paragraph written on either side, make
  * a page twice, trash a page nobody deleted, or leave the vault and Neon apart once nothing
- * changes any more.
+ * changes any more. SEEDS, FROM and STEPS in the environment set which runs and how long, for a
+ * longer search than the tests make by default.
  */
 
 import { describe, expect, it } from "vitest";
@@ -214,7 +215,11 @@ async function run(seed: number, log?: (line: string) => void): Promise<void> {
 }
 
 describe("random runs of changes on both sides", () => {
-  for (let seed = 1; seed <= Number(process.env.SEEDS ?? 40); seed += 1) {
+  for (
+    let seed = Number(process.env.FROM ?? 1);
+    seed <= Number(process.env.SEEDS ?? 40);
+    seed += 1
+  ) {
     it(`converges and loses nothing, seed ${seed}`, async () => {
       await run(seed);
     });

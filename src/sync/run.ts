@@ -51,7 +51,7 @@ import {
   titleFromName,
   within,
 } from "./paths";
-import { layout, remotePage, spaceFolders, syncable } from "./remote";
+import { layout, remotePage, spaceFolders, syncable, type KeptNote } from "./remote";
 import {
   emptyResult,
   type FirstSyncPlan,
@@ -105,6 +105,13 @@ interface Listed {
 /** A local rename or move to send: the place the note's path says. */
 interface PlaceChange {
   id: string;
+  /** The title to send, or null to leave it. */
+  title: string | null;
+  /**
+   * Where to move the page, or null to leave it; `folder` for a folder whose page the push
+   * makes first, which is read from the note's path then.
+   */
+  parent: ParentKey | "folder" | null;
 }
 
 /** How many reads of Neon run at once. */
@@ -510,9 +517,11 @@ export class Run {
       for (const path of [...this.unknown, ...placed]) {
         const parts = path.slice(this.root.length + 1).split("/");
         for (let depth = 3; depth < parts.length; depth += 1) {
-          const folderNote = `${joinPath(this.root, ...parts.slice(0, depth))}.md`;
+          const folder = joinPath(this.root, ...parts.slice(0, depth));
+          const folderNote = `${folder}.md`;
           if (present.has(folderNote) || this.unknown.has(folderNote)) continue;
-          if (index.pageAt(folderNote) !== null) continue;
+          // A folder with a page already, its note synced or not, needs none.
+          if (this.folderPage(folder) !== null) continue;
           this.ctx.own.create(folderNote);
           await vault.write(folderNote, "", null);
           present.add(folderNote);
@@ -594,8 +603,9 @@ export class Run {
       }
     }
 
-    // Renames and moves, both ways.
-    const keep = new Set<string>();
+    // Renames and moves, both ways: a title and a place each go the way they changed, and
+    // where both sides changed one apart, Neon's stands.
+    const keep = new Map<string, KeptNote>();
     const placeChanges: PlaceChange[] = [];
     for (const record of records()) {
       const remote = workspace.pages[record.id];
@@ -603,27 +613,27 @@ export class Run {
       const local = this.placeOf(record.path, record);
       if (local === null) {
         // Somewhere no page can be, such as a renamed space's folder: Neon's place stands.
-        if (!this.pulls) keep.add(record.id);
+        if (!this.pulls) keep.set(record.id, { parent: null, path: record.path, name: null });
         continue;
       }
       if (local.parent === null) {
         // Into a folder whose page the push makes first: the move waits for it.
-        keep.add(record.id);
-        placeChanges.push({ id: record.id });
+        keep.set(record.id, { parent: null, path: record.path, name: null });
+        placeChanges.push({
+          id: record.id,
+          title: local.title === record.title ? null : local.title,
+          parent: "folder",
+        });
         continue;
       }
-      if (local.parent === record.parent && local.title === record.title) {
-        // Renamed here without a change Neon would see: the name stays as the person gave it,
-        // unless Neon renamed or moved the page meanwhile.
-        index.putPage({ ...record, syncedPath: record.path });
-        if (remote.parent === record.parent && remote.title === record.title) keep.add(record.id);
-      } else if (
-        (remote.parent === record.parent && remote.title === record.title) ||
-        !this.pulls
+      const titleHere = local.title !== record.title;
+      const parentHere = local.parent !== record.parent;
+      const titleThere = this.pulls && remote.title !== record.title;
+      const parentThere = this.pulls && remote.parent !== record.parent;
+      if (
+        (titleHere && titleThere && local.title !== remote.title) ||
+        (parentHere && parentThere && local.parent !== remote.parent)
       ) {
-        keep.add(record.id);
-        placeChanges.push({ id: record.id });
-      } else {
         this.result.conflicts.push({
           kind: "copy",
           pageId: record.id,
@@ -631,6 +641,32 @@ export class Run {
           reason: "renamed-both",
         });
       }
+      const sendTitle = titleHere && !titleThere;
+      const sendParent = parentHere && !parentThere;
+      if (!titleHere && !parentHere) {
+        // Renamed here without a change Neon would see: the name stays as the person gave it,
+        // unless Neon renamed or moved the page meanwhile.
+        index.putPage({ ...record, syncedPath: record.path });
+        if (!titleThere && !parentThere) {
+          keep.set(record.id, {
+            parent: local.parent,
+            path: record.path,
+            name: stemOf(record.path),
+          });
+        }
+        continue;
+      }
+      if (!sendTitle && !sendParent) continue;
+      keep.set(record.id, {
+        parent: sendParent ? local.parent : "neon",
+        path: record.path,
+        name: sendTitle ? stemOf(record.path) : null,
+      });
+      placeChanges.push({
+        id: record.id,
+        title: sendTitle ? local.title : null,
+        parent: sendParent ? local.parent : null,
+      });
     }
 
     // New pages whose notes are here already: another device's, or this device's before its index.
@@ -641,14 +677,14 @@ export class Run {
         root: this.root,
         workspace,
         record: (id) => index.page(id),
-        keepPath: keep,
+        kept: keep,
         taken: (folder) =>
           [...this.unknown].filter((path) => parentOf(path) === folder).map(stemOf),
       });
-      await this.moveNotes(laid.order, laid.notes);
+      const sending = new Set(placeChanges.map((change) => change.id));
+      await this.moveNotes(laid.order, laid.notes, sending);
       // The notes are where Neon has their pages now: that is the place the next sync compares
       // a rename or move made here with. One made here and not yet sent keeps the old.
-      const sending = new Set(placeChanges.map((change) => change.id));
       for (const record of records()) {
         const remote = workspace.pages[record.id];
         if (remote === undefined || sending.has(record.id)) continue;
@@ -734,12 +770,14 @@ export class Run {
       if (teamspace === undefined) return null;
       parent = `teamspace:${teamspace.id}`;
     }
-    for (let depth = 2; depth < parts.length - 1; depth += 1) {
-      const above = this.ctx.index.pageAt(
-        `${joinPath(this.root, ...parts.slice(0, depth + 1))}.md`,
-      );
-      parent = above === null ? null : `page:${above.id}`;
-      if (parent === null) break;
+    if (record !== null && parentOf(path) === parentOf(record.syncedPath)) {
+      // Renamed where it was: under the same page, whatever happened to that page's note.
+      parent = record.parent;
+    } else {
+      for (let depth = 2; depth < parts.length - 1; depth += 1) {
+        parent = this.folderPage(joinPath(this.root, ...parts.slice(0, depth + 1)));
+        if (parent === null) break;
+      }
     }
     const stem = stemOf(path);
     return {
@@ -749,10 +787,26 @@ export class Run {
     };
   }
 
+  /**
+   * The page whose sub-pages a folder holds: the page of the note beside it, or, when that note
+   * no longer syncs, the page the notes the sync put in the folder are under. Null for none.
+   */
+  private folderPage(folder: string): ParentKey | null {
+    const { index } = this.ctx;
+    const beside = index.pageAt(`${folder}.md`);
+    if (beside !== null) return `page:${beside.id}`;
+    const inside = index
+      .pages()
+      .find(
+        (record) => parentOf(record.syncedPath) === folder && record.parent.startsWith("page:"),
+      );
+    return inside?.parent ?? null;
+  }
+
   /** Takes in notes already where new pages go, when they hold what the page does. */
   private async adopt(
     workspace: WorkspaceRecord,
-    keep: Set<string>,
+    keep: ReadonlyMap<string, KeptNote>,
     fresh: boolean,
   ): Promise<void> {
     if (this.unknown.size === 0) return;
@@ -761,7 +815,7 @@ export class Run {
       root: this.root,
       workspace,
       record: (id) => index.page(id),
-      keepPath: keep,
+      kept: keep,
       taken: () => [],
     });
     for (const id of ideal.order) {
@@ -824,7 +878,11 @@ export class Run {
   }
 
   /** Moves notes to where the tree puts them, parents first. */
-  private async moveNotes(order: readonly string[], notes: Map<string, string>): Promise<void> {
+  private async moveNotes(
+    order: readonly string[],
+    notes: Map<string, string>,
+    pending: ReadonlySet<string>,
+  ): Promise<void> {
     const { index, vault, own } = this.ctx;
     const left = new Set<string>();
     for (const id of order) {
@@ -871,7 +929,8 @@ export class Run {
       index.putPage({
         ...record,
         path: target,
-        syncedPath: target,
+        // A rename made here and not yet sent stays one, wherever its folder went.
+        syncedPath: pending.has(id) ? record.syncedPath : target,
         formerPaths: [from, ...record.formerPaths.filter((path) => path !== from)].slice(0, 5),
       });
       this.moved.add(id);
@@ -1295,30 +1354,35 @@ export class Run {
     for (const change of changes) {
       const record = index.page(change.id);
       if (record === null) continue;
-      const local = this.placeOf(record.path, record);
-      if (local === null || local.parent === null) continue;
+      let parent = change.parent;
+      if (parent === "folder") {
+        const local = this.placeOf(record.path, record);
+        if (local === null || local.parent === null) continue;
+        parent = local.parent === record.parent ? null : local.parent;
+      }
+      const remote = workspace.pages[record.id];
       try {
-        if (local.parent !== record.parent) {
-          if (local.workspaceId !== workspace.id) {
+        if (parent !== null) {
+          const target = parent;
+          if (this.placeOf(record.path, record)?.workspaceId !== workspace.id) {
             throw new NeonApiError(400, "invalid_input", "A page moves within its workspace only.");
           }
-          await this.retry(() => api.movePage(record.id, placeOf(local.parent!)));
+          await this.retry(() => api.movePage(record.id, placeOf(target)));
         }
-        if (local.title !== record.title)
-          await this.retry(() => api.renamePage(record.id, local.title));
-        index.putPage({
-          ...record,
-          parent: local.parent,
-          title: local.title,
-          syncedPath: record.path,
-        });
-        const remote = workspace.pages[record.id];
-        if (remote !== undefined)
-          workspace.pages[record.id] = { ...remote, parent: local.parent, title: local.title };
+        const title = change.title;
+        if (title !== null) await this.retry(() => api.renamePage(record.id, title));
+        // What was not sent is as Neon has it, once the pull put the note there.
+        const now = {
+          parent: parent ?? (this.pulls && remote !== undefined ? remote.parent : record.parent),
+          title: title ?? (this.pulls && remote !== undefined ? remote.title : record.title),
+        };
+        index.putPage({ ...record, ...now, syncedPath: record.path });
+        if (remote !== undefined) workspace.pages[record.id] = { ...remote, ...now };
+        if (parent === null && title === null) continue;
         this.result.pushed.push({
           pageId: record.id,
           path: record.path,
-          kind: local.parent !== record.parent ? "moved" : "renamed",
+          kind: parent !== null ? "moved" : "renamed",
         });
       } catch (error) {
         // Neon refused: the note goes back where it was.
@@ -1328,7 +1392,10 @@ export class Run {
           own.rename(record.path, back);
           await vault.rename(record.path, back);
         }
-        index.putPage({ ...record, path: back, syncedPath: back });
+        // Neon's place is the one to compare with from now on; the next sync puts the note there.
+        const neons =
+          this.pulls && remote !== undefined ? { parent: remote.parent, title: remote.title } : {};
+        index.putPage({ ...record, ...neons, path: back, syncedPath: back });
         this.error(
           `Neon did not take the move of ${record.path}: ${messageOf(error)}. The note is back at ${back}.`,
           {

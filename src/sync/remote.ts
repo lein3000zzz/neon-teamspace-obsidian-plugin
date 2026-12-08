@@ -81,14 +81,29 @@ export function syncable(page: RemotePage, workspace: WorkspaceRecord): boolean 
   return workspace.teamspaces.some((teamspace) => page.space === `teamspace:${teamspace.id}`);
 }
 
+/**
+ * A note the person renamed or moved, which stays as they put it until the push sends it,
+ * wherever the folder it is in goes now.
+ */
+export interface KeptNote {
+  /**
+   * The page or space it stays under: its folder's; `neon` for where Neon has it, when only
+   * its name is the person's; null for a folder that has no page yet, where it stays at `path`.
+   */
+  parent: ParentKey | "neon" | null;
+  path: string;
+  /** Its name, as the person gave it; null for the name its title in Neon gives. */
+  name: string | null;
+}
+
 /** What the layout of a workspace's pages needs beside its pages. */
 export interface LayoutInput {
   root: string;
   workspace: WorkspaceRecord;
   /** The page's record, for the name it has now. */
   record(id: string): PageRecord | null;
-  /** Pages the person renamed or moved, whose notes stay where the person put them. */
-  keepPath: ReadonlySet<string>;
+  /** The notes the person renamed or moved, by page id. */
+  kept: ReadonlyMap<string, KeptNote>;
   /** The names notes Neon does not know take in a folder, which no page's note takes. */
   taken(folder: string): readonly string[];
 }
@@ -102,6 +117,11 @@ export interface Layout {
   order: string[];
 }
 
+function byPosition(a: RemotePage, b: RemotePage): number {
+  if (a.position !== b.position) return a.position < b.position ? -1 : 1;
+  return a.id < b.id ? -1 : 1;
+}
+
 /** Lays a workspace's pages out in the vault. */
 export function layout(input: LayoutInput): Layout {
   const { workspace, root } = input;
@@ -113,55 +133,55 @@ export function layout(input: LayoutInput): Layout {
 
   const pages = Object.values(workspace.pages).filter((page) => syncable(page, workspace));
   const known = new Set(pages.map((page) => page.id));
-  const children = new Map<ParentKey, RemotePage[]>();
-  for (const page of pages) {
-    const key: ParentKey =
-      page.parent.startsWith("page:") && known.has(page.parent.slice(5)) ? page.parent : page.space;
-    const list = children.get(key) ?? [];
-    list.push(page);
-    children.set(key, list);
-  }
-
-  // The names the person's renamed notes hold in their folders.
-  const reserved = new Map<string, string[]>();
-  for (const id of input.keepPath) {
-    const record = input.record(id);
-    if (record === null || !known.has(id)) continue;
-    const folder = parentOf(record.path);
-    reserved.set(folder, [...(reserved.get(folder) ?? []), stemOf(record.path)]);
-  }
-
   const notes = new Map<string, string>();
   const order: string[] = [];
   const queue: ParentKey[] = [...folders.keys()];
+  const place = (id: string, path: string): void => {
+    notes.set(id, path);
+    order.push(id);
+    folders.set(`page:${id}`, path.slice(0, -3));
+    queue.push(`page:${id}`);
+  };
+
+  // Each page under its parent in Neon, or the person's renamed note under its parent here.
+  const children = new Map<ParentKey, RemotePage[]>();
+  for (const page of pages) {
+    const kept = input.kept.get(page.id);
+    if (kept !== undefined && kept.parent === null) {
+      // In a folder without a page yet: where the person put it.
+      place(page.id, kept.path);
+      continue;
+    }
+    const remote: ParentKey =
+      page.parent.startsWith("page:") && known.has(page.parent.slice(5)) ? page.parent : page.space;
+    const key = kept === undefined || kept.parent === "neon" ? remote : (kept.parent ?? remote);
+    children.set(key, [...(children.get(key) ?? []), page]);
+  }
+
   for (let key = queue.shift(); key !== undefined; key = queue.shift()) {
     const folder = folders.get(key);
-    const kids = (children.get(key) ?? []).sort((a, b) =>
-      a.position === b.position ? (a.id < b.id ? -1 : 1) : a.position < b.position ? -1 : 1,
-    );
+    const kids = (children.get(key) ?? []).sort(byPosition);
     if (folder === undefined || kids.length === 0) continue;
+    // The person's renamed notes keep their names; the others are named around them.
+    const named = (id: string): string | null => input.kept.get(id)?.name ?? null;
+    const reserved = kids.flatMap((kid) => {
+      const name = named(kid.id);
+      return name === null ? [] : [name];
+    });
     const namings: Naming[] = [];
     for (const kid of kids) {
+      if (named(kid.id) !== null) continue;
       const record = input.record(kid.id);
-      if (record !== null && input.keepPath.has(kid.id)) continue;
       const keep =
         record !== null && parentOf(record.path) === folder && record.title === kid.title
           ? stemOf(record.path)
           : null;
       namings.push({ id: kid.id, title: kid.title, keep });
     }
-    const names = assignNames(namings, [...input.taken(folder), ...(reserved.get(folder) ?? [])]);
+    const names = assignNames(namings, [...input.taken(folder), ...reserved]);
     for (const kid of kids) {
-      const record = input.record(kid.id);
-      const path =
-        record !== null && input.keepPath.has(kid.id)
-          ? record.path
-          : joinPath(folder, `${names.get(kid.id) ?? safeName(kid.title)}.md`);
-      notes.set(kid.id, path);
-      order.push(kid.id);
-      const pageKey: ParentKey = `page:${kid.id}`;
-      folders.set(pageKey, path.slice(0, -3));
-      queue.push(pageKey);
+      const name = named(kid.id) ?? names.get(kid.id) ?? safeName(kid.title);
+      place(kid.id, joinPath(folder, `${name}.md`));
     }
   }
   return { notes, folders, order };
