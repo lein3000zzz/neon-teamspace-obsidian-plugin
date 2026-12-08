@@ -59,6 +59,18 @@ install-check: build ## Install the built plugin into VAULT, or a throwaway vaul
 integration: ## Sync two vaults with a throwaway Neon, from the images NEON_SERVER_IMAGE and NEON_WEB_IMAGE name, then remove it
 	$(BUN) scripts/integration.ts
 
+## Release
+
+.PHONY: version
+version: ## Write VERSION, X.Y.Z or X.Y.Z-beta.N, into manifest.json, package.json and versions.json
+	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
+	$(BUN) scripts/release.ts set $(VERSION)
+
+.PHONY: release-check
+release-check: ## Fail unless manifest.json, package.json and versions.json name VERSION, as the release workflow checks its tag
+	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
+	$(BUN) scripts/release.ts check $(VERSION)
+
 ## Corpus
 
 .PHONY: sync-corpus
