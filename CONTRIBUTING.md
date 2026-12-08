@@ -20,17 +20,27 @@ To try the plugin, link or copy `main.js`, `manifest.json` and `styles.css` into
 | `src/codec`                                                                                  | The conversion between Neon's markdown and Obsidian notes. Pure: no Obsidian, no I/O.                                                            |
 | `src/api`                                                                                    | The client of Neon's REST API, over an `Http` function: `requestUrl` in Obsidian.                                                                |
 | `src/auth`                                                                                   | Signing in: OAuth 2.1 with PKCE, and the two ways back from the browser.                                                                         |
-| `src/sync`                                                                                   | The interfaces the sync engine builds on: the index, the links and the vault.                                                                    |
-| `src/obsidian`                                                                               | Those interfaces over Obsidian's Vault, FileManager and MetadataCache.                                                                           |
+| `src/sync`                                                                                   | The sync engine: its state and index, the layout of pages as notes, pull, push, deletions and attachments. `run.ts` sets out one sync.           |
+| `src/obsidian`                                                                               | The engine's interfaces over Obsidian: the Vault, FileManager, Editor and MetadataCache, IndexedDB, and the plugin's folder.                     |
 | `src/settings.ts`, `src/store.ts`, `src/connection.ts`, `src/settings-tab.ts`, `src/main.ts` | The settings, where they and each device's credentials are kept, the one connection to the server, the settings tab, and the plugin's lifecycle. |
 | `test`                                                                                       | The Vitest tests, their fixtures, and the round-trip corpus in `test/corpus`.                                                                    |
 | `scripts`                                                                                    | The corpus tools and the install check.                                                                                                          |
 
-Everything outside `src/obsidian`, `src/settings-tab.ts`, `src/main.ts` and `src/api/request-url.ts` runs without Obsidian, so the tests reach it.
+Everything outside `src/obsidian`, `src/settings-tab.ts`, `src/main.ts` and `src/api/request-url.ts` runs without Obsidian, so the tests reach it. The engine's tests run it over a vault in memory and a Neon in memory, `test/fixtures`, and `test/sync/matrix.test.ts` runs random changes on both sides against what a sync must never do.
 
 ## Checks
 
 `make check` runs what CI runs before it builds. `tsc -b` checks the types of the plugin, and separately of the tests and scripts. ESLint checks Obsidian's rules from `eslint-plugin-obsidianmd`, warnings as errors. Prettier checks the formatting, and Vitest runs the tests. CI then builds, installs the result into a throwaway vault folder, and scans the commits for secrets. The required check for branch protection is `All checks`.
+
+## The integration test
+
+`test/integration` syncs two vaults on the file system with a real Neon Teamspace, beside a teammate on its REST API. `make integration` starts a throwaway server from Neon's images, as Neon's `make e2e-images` builds them, runs the test, and removes the server and its data:
+
+```sh
+NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:local make integration
+```
+
+It needs Docker. Without a server the test is skipped, so `make check` passes without one.
 
 ## The corpus
 
