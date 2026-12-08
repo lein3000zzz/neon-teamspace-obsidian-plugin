@@ -568,10 +568,14 @@ function pushLink(link: LinkPiece, options: CodecOptions): string {
   return file === null ? link.raw : link.head + file.url + link.tail;
 }
 
-/** Neon's markdown for a wikilink or an embed, given its text between the brackets. */
+/**
+ * Neon's markdown for a wikilink or an embed, given its text between the brackets. `alone`
+ * says it is all its line holds, and `lone`, that the line is in no quote or list item too.
+ */
 function pushWikilink(
   inner: string,
   embed: boolean,
+  alone: boolean,
   lone: boolean,
   context: InlineContext,
   options: CodecOptions,
@@ -581,9 +585,12 @@ function pushWikilink(
   if (parts.subpath === "" && parts.target !== "") {
     if (embed && parts.alias === null) {
       const page = dialect >= 2 ? options.index.resolvePage(parts.target, options.path) : null;
+      // Neon reads an embed of a page only alone on a line of text: among other text, it
+      // would keep the page's id as text, so there the embed goes as it is written.
+      const block = alone && !context.heading && !context.table;
       const written = page === null ? undefined : options.embedTitles?.get(page.id);
-      if (page && written !== undefined) return `![[${written}]]{page:${page.id}}`;
-      if (page) return formatNeonEmbed(page.title, page.id);
+      if (page && block && written !== undefined) return `![[${written}]]{page:${page.id}}`;
+      if (page && block) return formatNeonEmbed(page.title, page.id);
       const file = lone ? options.index.resolveFile(parts.target, options.path) : null;
       if (file) return `![${escapeText(basename(parts.target), { dialect })}](${file.url})`;
     } else if (!embed) {
@@ -649,8 +656,9 @@ export function pushInline(content: string, context: InlineContext, options: Cod
     const start = embed ? index - 1 : index;
     if (!rewrite.free(start, link.end)) continue;
     const inner = cell(rawOf(list, link.innerStart, link.innerEnd));
-    const lone = context.topLevel && alone(list, start, link.end);
-    const pushed = title ? null : pushWikilink(inner, embed, lone, context, options);
+    const single = alone(list, start, link.end);
+    const lone = context.topLevel && single;
+    const pushed = title ? null : pushWikilink(inner, embed, single, lone, context, options);
     if (pushed === null) rewrite.keep(start, link.end);
     else rewrite.replace(start, link.end, pushed);
     index = link.end - 1;

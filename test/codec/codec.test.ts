@@ -122,6 +122,20 @@ describe("embeds", () => {
     both("![[Q1 plan]]{page:0193a5b2-0000-7000-8000-0000000000b2}\n", "![[Q1 plan]]\n", d2);
   });
 
+  it("send an embedded page among other text as it is written, which Neon keeps as text", () => {
+    both("see ![[Roadmap]] here\n", "see ![[Roadmap]] here\n", d2);
+    both("![[Roadmap]] and ![[Q1 plan]]\n", "![[Roadmap]] and ![[Q1 plan]]\n", d2);
+    expect(toNeon("# ![[Roadmap]]\n", d2)).toBe("# ![[Roadmap]]\n");
+    expect(toNeon("| ![[Roadmap]] |\n| --- |\n", d2)).toBe("| ![[Roadmap]] |\n| --- |\n");
+    // Alone on its line, in a quote or a list item too, and with the paragraph going on,
+    // Neon reads it as an embed of the page.
+    expect(toNeon("> ![[Roadmap]]\n", d2)).toBe(`> ![[Roadmap]]{page:${ROADMAP}}\n`);
+    expect(toNeon("- ![[Roadmap]]\n", d2)).toBe(`- ![[Roadmap]]{page:${ROADMAP}}\n`);
+    expect(toNeon("![[Roadmap]]\nmore text\n", d2)).toBe(
+      `![[Roadmap]]{page:${ROADMAP}}\\\nmore text\n`,
+    );
+  });
+
   it("escape the title of an embedded page as dialect 2 does", () => {
     const index = {
       ...fixtureLinks,
