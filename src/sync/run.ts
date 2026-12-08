@@ -272,9 +272,10 @@ export class Run {
     ];
   }
 
+  /** Puts a question on the ask list: one for each page. */
   private ask(item: AskItem): void {
     const { state } = this.ctx;
-    if (state.ask.some((entry) => entry.kind === item.kind && entry.pageId === item.pageId)) return;
+    if (state.ask.some((entry) => entry.pageId === item.pageId)) return;
     state.ask.push(item);
   }
 
@@ -463,6 +464,8 @@ export class Run {
 
     const { files } = await walk(vault, this.root);
     const present = new Set(files);
+    // A note the person put back settles the question about it.
+    state.ask = state.ask.filter((item) => item.kind === "moved-out" || !present.has(item.path));
     const attachmentFolders = state.workspaces.map((workspace) =>
       joinPath(this.root, workspace.folder, this.ctx.settings.attachments),
     );
@@ -1010,14 +1013,22 @@ export class Run {
       contentSeq: remote.contentSeq,
       access: remote.access,
       stamp,
-      previousStamps: [record.stamp, ...record.previousStamps]
-        .filter((entry) => entry !== stamp)
-        .slice(0, 3),
+      // The text before Neon's change: should it come back, it would undo that change.
+      previousStamps:
+        text === note.text ? record.previousStamps : await this.older(record, note.text, stamp),
     });
     this.notes.set(record.id, { kind: "clean", text });
     this.written.add(record.id);
     if (text !== note.text)
       this.result.pulled.push({ pageId: record.id, path: record.path, kind: "updated" });
+  }
+
+  /** The record's older texts, with `text` added as the newest, a few of them. */
+  private async older(record: PageRecord, text: string, current: string): Promise<string[]> {
+    const before = await sha256(text);
+    return [before, ...record.previousStamps.filter((entry) => entry !== before)]
+      .filter((entry) => entry !== current)
+      .slice(0, 3);
   }
 
   /** Writes a clean note again from its base, for links whose targets moved. */
@@ -1447,9 +1458,9 @@ export class Run {
       ...record,
       revision,
       stamp,
-      previousStamps: [record.stamp, ...record.previousStamps]
-        .filter((entry) => entry !== stamp)
-        .slice(0, 3),
+      // Only a merge that brought Neon's changes in makes the text sent an older copy: going
+      // back on the person's own change is theirs to do.
+      previousStamps: note === text ? record.previousStamps : await this.older(record, text, stamp),
     });
     await bases.prune(record.id, revision);
     this.notes.set(
@@ -1466,7 +1477,22 @@ export class Run {
     reason: "no-base" | "base-unrelated" | "view-only" | "gone",
   ): Promise<void> {
     const { api, index, bases } = this.ctx;
-    const copy = await this.conflictCopy(record.path, text);
+    let page: PageMarkdown;
+    try {
+      page = await this.retry(() => api.pageMarkdown(record.id));
+    } catch (error) {
+      if (error instanceof NeonApiError && error.status === 404) {
+        // Gone, or out of reach: the note goes to the trash, its text kept first.
+        this.notes.set(record.id, { kind: "dirty", text });
+        await this.trashNote(record, "gone");
+        return;
+      }
+      throw error;
+    }
+    await this.download(workspace, record.id, page.markdown);
+    // The note as it is now, typed in or not, is what the copy keeps.
+    const latest = (await this.readNote(record.path)) ?? text;
+    const copy = await this.conflictCopy(record.path, latest);
     this.result.conflicts.push({
       kind: "copy",
       pageId: record.id,
@@ -1474,19 +1500,11 @@ export class Run {
       copy,
       reason,
     });
-    let page: PageMarkdown;
-    try {
-      page = await this.retry(() => api.pageMarkdown(record.id));
-    } catch (error) {
-      if (error instanceof NeonApiError && error.status === 404) {
-        await this.trashNote(record, "gone");
-        return;
-      }
-      throw error;
+    const note = pullNote(this.codec, page.markdown, latest, record.path, record.id);
+    if (!(await this.writeNote(record.path, note, latest))) {
+      this.result.waiting.push(record.path);
+      return;
     }
-    await this.download(workspace, record.id, page.markdown);
-    const note = pullNote(this.codec, page.markdown, text, record.path, record.id);
-    await this.writeNote(record.path, note);
     await bases.put(record.id, page.revision, page.markdown);
     await bases.prune(record.id, page.revision);
     const stamp = await sha256(note);

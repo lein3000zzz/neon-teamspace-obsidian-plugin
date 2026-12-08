@@ -150,6 +150,19 @@ describe("pushing an edited note", () => {
     expect(result.conflicts).toEqual([expect.objectContaining({ reason: "stale" })]);
   });
 
+  it("sends a note taken back to what it was before the person's own change", async () => {
+    const { h, id } = await synced("Version one");
+    await h.vault.write(NOTES, "Version one\n\nAn afterthought\n");
+    await h.engine.sync();
+    expect(h.neon.textOf(id)).toBe("Version one\n\nAn afterthought");
+    await h.vault.write(NOTES, "Version one\n");
+
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.textOf(id)).toBe("Version one");
+  });
+
   it("leaves an open note the person typed in during the push, and merges again next time", async () => {
     const { h, id } = await synced();
     const editor = h.vault.open(NOTES);

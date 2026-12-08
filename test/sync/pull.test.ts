@@ -72,6 +72,29 @@ describe("the first sync", () => {
     expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md", "Neon/Other/Team/There.md"]);
   });
 
+  it("refuses a root folder that is not empty at first connect", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+    h.root.empty = false;
+
+    const result = await h.engine.sync();
+
+    expect(result.ran).toBe(false);
+    expect(result.errors[0]?.message).toMatch(/is not empty/);
+    expect(h.vault.notes()).toEqual([]);
+  });
+
+  it("tells how far it is as it runs", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+
+    await h.engine.sync();
+
+    const phases = [...new Set(h.progress.map((entry) => entry.phase))];
+    expect(phases).toEqual(["list", "pull", "scan", "done"]);
+    expect(h.progress.at(-1)).toEqual({ phase: "done", done: 1, total: 1 });
+  });
+
   it("does nothing on a device that does not sync", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");

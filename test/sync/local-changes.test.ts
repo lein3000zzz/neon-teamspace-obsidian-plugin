@@ -220,6 +220,19 @@ describe("deletes made in the vault", () => {
     expect(h.neon.pages.get(b)!.trashed).toBe(false);
   });
 
+  it("settles the question about a missing note the person put back", async () => {
+    const { h } = await twoPages();
+    const text = h.vault.text(`${GENERAL}/Alpha.md`)!;
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    expect((await h.engine.sync()).ask).toHaveLength(1);
+
+    await h.vault.write(`${GENERAL}/Alpha.md`, text);
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([]);
+    expect(h.neon.count("trashPage")).toBe(0);
+  });
+
   it("always asks before trashing a page with sub-pages", async () => {
     const { h, a } = await twoPages();
     h.neon.addPage(h.workspace, { parent_id: a }, "Child", "c");

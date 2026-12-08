@@ -41,9 +41,10 @@ export interface PageRecord {
    */
   stamp: string;
   /**
-   * The fingerprints of texts the sync wrote into the note before, newest first: a note that
-   * holds one of them again is an older copy come back, from a backup or a stale editor, and
-   * is never sent.
+   * The fingerprints of texts the note held before a change from Neon reached it, newest
+   * first: a note that holds one of them again is an older copy come back, from a backup or a
+   * stale editor, which would undo that change, and is never sent. Going back on the person's
+   * own change is not among them.
    */
   previousStamps: string[];
   /** The paths the note had before, newest first, which links written before still name. */

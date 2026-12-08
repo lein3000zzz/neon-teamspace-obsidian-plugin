@@ -3,7 +3,7 @@
 import { MemoryBases } from "../../src/sync/index-store";
 import { PathLinks } from "../../src/sync/links";
 import { SyncEngine, type SyncApi, type SyncSettings, type Timers } from "../../src/sync/engine";
-import type { FirstSyncPlan } from "../../src/sync/result";
+import type { FirstSyncPlan, SyncProgress } from "../../src/sync/result";
 import { MemoryStateFiles, StateStore } from "../../src/sync/state";
 import { FakeNeon } from "./neon";
 import { MemoryVault } from "./vault";
@@ -48,6 +48,10 @@ export interface Harness {
   plans: FirstSyncPlan[];
   /** What the first sync's question answers. */
   answer: { yes: boolean };
+  /** Whether the root folder may be connected, as an empty one may at first connect. */
+  root: { empty: boolean };
+  /** The progress the engine told of. */
+  progress: SyncProgress[];
   /** A new engine over the same vault, state and bases: the plugin started again. */
   restart(): SyncEngine;
   /**
@@ -80,6 +84,8 @@ export function harness(
   };
   const plans: FirstSyncPlan[] = [];
   const answer = { yes: true };
+  const root = { empty: true };
+  const progress: SyncProgress[] = [];
   let refs = 0;
   const make = (): SyncEngine =>
     new SyncEngine({
@@ -90,7 +96,8 @@ export function harness(
       bases,
       settings: () => settings,
       lineBreaks: () => "hard",
-      claimRoot: () => Promise.resolve(true),
+      claimRoot: () => Promise.resolve(root.empty),
+      onProgress: (entry) => progress.push(entry),
       confirmFirstSync: (plan) => {
         plans.push(plan);
         return Promise.resolve(answer.yes);
@@ -113,6 +120,8 @@ export function harness(
     settings,
     plans,
     answer,
+    root,
+    progress,
     workspace,
     teamspace,
     restart: () => {
