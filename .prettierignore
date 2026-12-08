@@ -1,0 +1,6 @@
+main.js
+bun.lock
+coverage/
+node_modules/
+# The corpus is markdown whose every byte is under test.
+test/corpus/

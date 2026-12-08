@@ -1,0 +1,121 @@
+{
+  "about": "Each case is a note as a person writes it (note.md) or markdown as Neon holds it (source.md). For each dialect, d1 and d2, it holds what the codec sends for the note (pushed.md), the markdown Neon gives back with block ids (neon.md), and the note the codec makes of it (pulled.md). scripts/corpus-cases.ts writes them with Neon's own markdown reader and writer. Where a case lists dialects as unchanged, the note pulled back in them is note.md itself.",
+  "dialects": [
+    1,
+    2
+  ],
+  "notePath": "Neon/Acme/General/Note.md",
+  "cases": [
+    {
+      "name": "paragraphs",
+      "about": "Paragraphs, line breaks and styles.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "wikilinks",
+      "about": "Wikilinks to synced pages become mentions; others, and those with a heading or block, stay wikilinks.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "escaping",
+      "about": "Characters markdown or Obsidian give meaning, as text.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "math",
+      "about": "Inline and display math, which Neon holds as text.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1
+      ]
+    },
+    {
+      "name": "references",
+      "about": "Footnotes, tags, block references and Dataview fields, which Neon holds as text.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "callouts",
+      "about": "Callouts and highlights, which dialect 1 holds as text, and links in a callout's title, which dialect 2 holds as text.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "comments",
+      "about": "%% and HTML comments, which never leave the vault.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "code",
+      "about": "Code, where nothing is a link, a comment or math.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "lists-and-quotes",
+      "about": "Nested lists, tasks and quotes.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "attachments",
+      "about": "Embedded images and links to files the index knows.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "tables",
+      "about": "Tables, with pipes escaped in their cells.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "frontmatter",
+      "about": "A page note's own front matter, which stays in the vault.",
+      "lineBreaks": "hard",
+      "unchanged": [
+        1,
+        2
+      ]
+    },
+    {
+      "name": "strict-breaks",
+      "about": "Obsidian's strict line breaks: line endings in a paragraph are spaces.",
+      "lineBreaks": "soft"
+    },
+    {
+      "name": "neon-authored",
+      "about": "Markdown as Neon writes what people type there: mentions, files and text that looks like Obsidian syntax.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "neon-extensions",
+      "about": "Neon's ::: blocks and an empty paragraph.",
+      "lineBreaks": "hard"
+    },
+    {
+      "name": "percent-signs",
+      "about": "%% in text, links, mentions, wikilinks, a table, a ::: line and math, which the note keeps apart so no push cuts it as a comment.",
+      "lineBreaks": "hard"
+    }
+  ]
+}
