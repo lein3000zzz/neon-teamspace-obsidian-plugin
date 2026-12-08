@@ -115,8 +115,9 @@ export default class NeonTeamspacePlugin extends Plugin {
     drawStatus();
     void ui.refresh(false);
 
-    // The vault's changes, looked at again a moment after it changes, while a panel is open.
-    const look = debounce(() => void ui.look(), 1000, true);
+    // The vault's changes, looked at again once it has been still for two seconds, while a
+    // panel is open: Obsidian saves a note every few seconds as the person types.
+    const look = debounce(() => void ui.look(), 2000, true);
     this.register(() => look.cancel());
     const changed = (...paths: string[]): void => {
       const root = this.store.settings.rootFolder;

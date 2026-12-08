@@ -144,6 +144,7 @@ describe("the panel", () => {
             },
             { path: `${GENERAL}/Gone.md`, pageId: "g", kinds: ["missing"] },
             { path: `${GENERAL}/New.md`, pageId: null, kinds: ["created"] },
+            { path: `${GENERAL}/Old.md`, pageId: "o", kinds: ["deleted"], pending: true },
           ],
         },
       },
@@ -157,7 +158,11 @@ describe("the panel", () => {
       "Alpha",
       "Gone",
       "New",
+      "Old",
     ]);
+    // A delete within its grace says how to undo it, and is not synced alone.
+    expect(rows[3]!.buttons()).toEqual([]);
+    expect(rows[3]!.textContent).toMatch(/Undo within 10 seconds/);
     expect(rows[0]!.byClass("neon-teamspace-tag").map((tag) => tag.textContent)).toEqual([
       "changed",
       "moved",

@@ -458,7 +458,11 @@ function localRow(
     key,
     `local:${change.path}:open`,
   );
-  const syncable = !change.kinds.includes("missing") && !change.kinds.includes("moved-out");
+  // A note the sync asks about, or deleted moments ago, has nothing to sync alone yet.
+  const syncable =
+    !change.kinds.includes("missing") &&
+    !change.kinds.includes("moved-out") &&
+    change.pending !== true;
   if (syncable) {
     const tools = row.createDiv({ cls: "neon-teamspace-row-actions" });
     iconButton(
