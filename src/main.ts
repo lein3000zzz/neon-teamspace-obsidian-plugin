@@ -5,11 +5,18 @@ import { obsidianHttp } from "./api/request-url";
 import { signIn, type Redirect } from "./auth/oauth";
 import { randomToken } from "./auth/pkce";
 import { ProtocolCallbacks, loopbackRedirect, type HttpServerModule } from "./auth/redirect";
-import { ObsidianVault } from "./obsidian/vault";
+import { IndexedDbBases } from "./obsidian/bases";
+import { confirm } from "./obsidian/confirm";
+import { PluginFolderFiles } from "./obsidian/state-files";
+import { ObsidianLinks, ObsidianVault } from "./obsidian/vault";
 import { NeonSettingTab } from "./settings-tab";
 import { Connection } from "./connection";
 import type { SignInMethod } from "./settings";
 import { PluginStore } from "./store";
+import { SyncEngine } from "./sync/engine";
+import type { SyncMode } from "./sync/result";
+import { StateStore } from "./sync/state";
+import { planText, resultText } from "./sync/summary";
 
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
@@ -40,6 +47,9 @@ export default class NeonTeamspacePlugin extends Plugin {
   private readonly callbacks = new ProtocolCallbacks(timers);
   /** The redirect a sign-in waits on, closed if the plugin unloads first. */
   private pending: Redirect | null = null;
+  /** The sync engine, made once the settings are loaded. */
+  engine: SyncEngine | null = null;
+  private bases: IndexedDbBases | null = null;
 
   override async onload(): Promise<void> {
     await this.store.load();
@@ -66,9 +76,78 @@ export default class NeonTeamspacePlugin extends Plugin {
         void this.connect();
       },
     });
+
+    this.engine = this.makeEngine();
+    const engine = this.engine;
+    await engine.load();
+    // After the layout is ready: the vault tells of every file as created while it loads.
+    this.app.workspace.onLayoutReady(() => {
+      this.registerEvent(
+        this.app.vault.on("rename", (file, oldPath) => engine.noteRenamed(oldPath, file.path)),
+      );
+      this.registerEvent(this.app.vault.on("delete", (file) => engine.noteDeleted(file.path)));
+      this.registerEvent(this.app.vault.on("create", (file) => engine.noteCreated(file.path)));
+    });
+    const modes: Array<[SyncMode, string, string]> = [
+      ["sync", "sync", "Sync now"],
+      ["pull", "pull", "Pull from Neon"],
+      ["push", "push", "Push to Neon"],
+    ];
+    for (const [mode, id, name] of modes) {
+      this.addCommand({
+        id,
+        name,
+        callback: () => {
+          void this.sync(mode);
+        },
+      });
+    }
+  }
+
+  private makeEngine(): SyncEngine {
+    const vault = new ObsidianVault(this.app);
+    const folder = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
+    this.bases = new IndexedDbBases(`neon-teamspace-bases-${this.store.device.id}`);
+    return new SyncEngine({
+      api: () => this.client(),
+      vault,
+      links: new ObsidianLinks(this.app),
+      states: new StateStore(
+        new PluginFolderFiles(this.app.vault.adapter, `${folder}/sync`),
+        this.store.device.id,
+      ),
+      bases: this.bases,
+      settings: () => ({
+        server: this.store.settings.serverUrl,
+        root: this.store.settings.rootFolder,
+        attachments: this.store.settings.attachmentsFolder,
+        workspaces: this.store.settings.workspaces,
+        syncs: this.store.device.syncs,
+      }),
+      lineBreaks: () => {
+        const config = this.app.vault as unknown as { getConfig?: (key: string) => unknown };
+        return config.getConfig?.("strictLineBreaks") === true ? "soft" : "hard";
+      },
+      claimRoot: () => this.store.claimRootFolder(vault),
+      confirmFirstSync: (plan) => confirm(this.app, "First sync with Neon", planText(plan), "Sync"),
+      timers,
+    });
+  }
+
+  /** Syncs both ways, or one, and says what it did. */
+  async sync(mode: SyncMode = "sync"): Promise<void> {
+    if (this.engine === null) return;
+    try {
+      const result = await this.engine.sync(mode);
+      new Notice(resultText(result));
+    } catch (error) {
+      new Notice(`Could not sync: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
 
   override onunload(): void {
+    this.engine?.stop();
+    this.bases?.close();
     this.callbacks.cancelAll();
     this.pending?.close();
     this.pending = null;
