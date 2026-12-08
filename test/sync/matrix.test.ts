@@ -1,14 +1,16 @@
 /**
  * Random runs of renames, moves, edits, deletes and trashes on both sides, each followed by a
- * sync, checked against what a sync must never do: lose a paragraph written on either side, make
- * a page twice, trash a page nobody deleted, or leave the vault and Neon apart once nothing
- * changes any more. SEEDS, FROM and STEPS in the environment set which runs and how long, for a
- * longer search than the tests make by default.
+ * sync, now and then after a sync of one note or folder alone, checked against what a sync must
+ * never do: lose a paragraph written on either side, make a page twice, trash a page nobody
+ * deleted, or leave the vault and Neon apart once nothing changes any more. SEEDS, FROM and
+ * STEPS in the environment set which runs and how long, for a longer search than the tests make
+ * by default; LOG prints each step, with `--silent=false`.
  */
 
 import { describe, expect, it } from "vitest";
 
 import { DELETE_GRACE } from "../../src/sync/engine";
+import type { SyncResult } from "../../src/sync/result";
 import { harness, settle, type Harness } from "../fixtures/sync";
 
 /** A small seeded random number generator, so a failing run can be replayed. */
@@ -151,12 +153,40 @@ async function run(seed: number, log?: (line: string) => void): Promise<void> {
   await h.engine.sync();
   const before = h.neon.pages.size;
   let created = 0;
+  // A rename made here gives way only to one Neon made too.
+  const checkRenames = (result: SyncResult): void => {
+    for (const conflict of result.conflicts) {
+      if (conflict.kind === "copy" && conflict.reason === "renamed-both")
+        expect(world.placed.has(conflict.pageId), `seed ${seed}: ${conflict.path}`).toBe(true);
+    }
+  };
 
   for (let step = 0; step < Number(process.env.STEPS ?? 6); step += 1) {
     for (let n = 0; n < 2; n += 1) await remoteStep(world);
     for (let n = 0; n < 2; n += 1) await localStep(world);
     h.timers.advance(DELETE_GRACE);
     await settle();
+    if (world.next() < 0.5) {
+      // "Sync this only", on a note or a folder, then more changes in Neon.
+      const folders = [...h.vault.folders].filter((folder) => folder.startsWith(`${ROOT}/`));
+      const target = pick(world, [...h.vault.notes(ROOT), ...folders]);
+      if (target !== undefined) {
+        log?.(`--- step ${step}: sync ${target} only; vault ${JSON.stringify(h.vault.notes())}`);
+        const scoped = await h.engine.sync("sync", [target]);
+        log?.(
+          JSON.stringify({ pulled: scoped.pulled, pushed: scoped.pushed, errors: scoped.errors }),
+        );
+        // Neon may refuse a move, as in any sync, and a note made under a page Neon trashed has
+        // no page above it until the next sync makes one for its folder; nothing else is wrong.
+        const wrong = scoped.errors.filter(
+          (error) => error.code === undefined && !error.message.endsWith("no place in Neon."),
+        );
+        expect(wrong, `seed ${seed}: ${target}`).toEqual([]);
+        created += scoped.pushed.filter((change) => change.kind === "created").length;
+        checkRenames(scoped);
+      }
+      await remoteStep(world);
+    }
     log?.(`--- step ${step}: vault ${JSON.stringify(h.vault.notes())}`);
     const result = await h.engine.sync();
     log?.(
@@ -173,11 +203,7 @@ async function run(seed: number, log?: (line: string) => void): Promise<void> {
       `after: vault ${JSON.stringify(h.vault.notes())}; neon ${JSON.stringify([...h.neon.pages.values()].map((p) => `${p.title}${p.trashed ? "(t)" : ""}<${p.parentId?.slice(-2) ?? "-"}`))}`,
     );
     created += result.pushed.filter((change) => change.kind === "created").length;
-    // A rename made here gives way only to one Neon made too.
-    for (const conflict of result.conflicts) {
-      if (conflict.kind === "copy" && conflict.reason === "renamed-both")
-        expect(world.placed.has(conflict.pageId), `seed ${seed}: ${conflict.path}`).toBe(true);
-    }
+    checkRenames(result);
     world.placed.clear();
     for (const item of result.ask)
       await h.engine.resolve(item, item.kind === "moved-out" ? "keep" : "restore");
@@ -221,7 +247,7 @@ describe("random runs of changes on both sides", () => {
     seed += 1
   ) {
     it(`converges and loses nothing, seed ${seed}`, async () => {
-      await run(seed);
+      await run(seed, process.env.LOG ? (line) => console.log(line) : undefined);
     });
   }
 });

@@ -1,14 +1,17 @@
 /**
  * The sync engine: it pulls the chosen workspaces' pages into the root folder and pushes the
- * vault's changes back, when the person asks, as `run.ts` sets out. Between syncs it listens to
- * the vault's events, as the plugin passes them on, and writes them down for the next sync: a
- * rename, a move, a delete, which it trashes in Neon at that sync once a grace has passed with
- * no undo. It touches Obsidian only through the vault adapter and the link resolver.
+ * vault's changes back, when the person asks, as `run.ts` sets out: everything, or some notes
+ * and folders alone. Between syncs it listens to the vault's events, as the plugin passes them
+ * on, and writes them down for the next sync: a rename, a move, a delete, which it trashes in
+ * Neon at that sync once a grace has passed with no undo. It also tells, without syncing, what
+ * a sync would send and what it would bring, and keeps the conflicts syncs found until the
+ * person dismisses them. It touches Obsidian only through the vault adapter and the link
+ * resolver.
  */
 
 import type { NeonClient } from "../api/client";
 import { NeonApiError } from "../api/errors";
-import { dialectOf, type Dialect, type LineBreaks } from "../codec";
+import { DIALECTS, dialectOf, type Dialect, type LineBreaks } from "../codec";
 import { sha256 } from "./hash";
 import { MemoryIndex, type BaseStore } from "./index-store";
 import type { LinkResolver } from "./links";
@@ -23,7 +26,15 @@ import {
   type SyncResult,
 } from "./result";
 import { Run } from "./run";
-import { emptyState, type AskItem, type StateStore, type SyncState } from "./state";
+import {
+  emptyState,
+  keepConflicts,
+  type AskItem,
+  type StateStore,
+  type StoredConflict,
+  type SyncState,
+} from "./state";
+import type { IncomingCheck, LocalChanges } from "./status";
 import type { VaultAdapter } from "./vault";
 
 /** The calls a sync makes to Neon: `NeonClient`'s, or a fake's in the tests. */
@@ -90,6 +101,9 @@ export interface EngineOptions {
 /** The ten seconds a live delete waits. */
 export const DELETE_GRACE = 10_000;
 
+const NEWER_DIALECT =
+  "The server writes a newer kind of markdown than this version of the plugin reads. Update the plugin to sync.";
+
 /** What the person chose for an item of the ask list. */
 export type AskChoice = "trash" | "restore" | "unlink" | "keep";
 
@@ -137,6 +151,21 @@ export class SyncEngine {
     return this.running !== null;
   }
 
+  /** When the last sync of everything ended, or null before the first, as far as loaded. */
+  get lastSync(): number | null {
+    return this.state?.lastSync ?? null;
+  }
+
+  /** What keeps a sync from running now, in words, or null when nothing does. */
+  blocker(): string | null {
+    const settings = this.options.settings();
+    if (!settings.syncs)
+      return "This device does not sync with Neon. Turn syncing on for it first.";
+    if (this.options.api() === null) return "Connect this device to Neon first.";
+    if (settings.workspaces.length === 0) return "Choose the workspaces to sync first.";
+    return null;
+  }
+
   /** The ask list as it stands. */
   async askList(): Promise<AskItem[]> {
     await this.load();
@@ -156,17 +185,20 @@ export class SyncEngine {
     return this.saving;
   }
 
-  /** Syncs: both ways, or one. A sync asked for while one runs gets that one's result. */
-  sync(mode: SyncMode = "sync"): Promise<SyncResult> {
+  /**
+   * Syncs: both ways, or one; everything, or the notes and folders in `scope` alone. A sync
+   * asked for while one runs gets that one's result.
+   */
+  sync(mode: SyncMode = "sync", scope: readonly string[] | null = null): Promise<SyncResult> {
     if (this.running !== null) return this.running;
-    const running = this.runSync(mode).finally(() => {
+    const running = this.runSync(mode, scope).finally(() => {
       this.running = null;
     });
     this.running = running;
     return running;
   }
 
-  private async runSync(mode: SyncMode): Promise<SyncResult> {
+  private async runSync(mode: SyncMode, chosen: readonly string[] | null): Promise<SyncResult> {
     const settings = this.options.settings();
     const result = emptyResult(mode);
     const stop = (message: string): SyncResult => {
@@ -174,11 +206,16 @@ export class SyncEngine {
       result.errors.push({ message });
       return result;
     };
-    if (!settings.syncs)
-      return stop("This device does not sync with Neon. Turn syncing on for it first.");
-    const api = this.options.api();
-    if (api === null) return stop("Connect this device to Neon first.");
-    if (settings.workspaces.length === 0) return stop("Choose the workspaces to sync first.");
+    const blocked = this.blocker();
+    if (blocked !== null) return stop(blocked);
+    const api = this.options.api()!;
+    // The root folder, or a folder holding it, is everything.
+    const scope =
+      chosen === null || chosen.some((path) => within(settings.root, path))
+        ? null
+        : chosen.filter((path) => within(path, settings.root));
+    if (scope !== null && scope.length === 0)
+      return stop(`Choose notes or folders in ${settings.root} to sync.`);
     await this.load();
     let person: string;
     let dialect: Dialect | null;
@@ -189,11 +226,7 @@ export class SyncEngine {
     } catch (error) {
       return stop(`Neon did not answer: ${messageOf(error)}`);
     }
-    if (dialect === null) {
-      return stop(
-        "The server writes a newer kind of markdown than this version of the plugin reads. Update the plugin to sync.",
-      );
-    }
+    if (dialect === null) return stop(NEWER_DIALECT);
     this.dialect = dialect;
     let state = this.state!;
     if (
@@ -208,6 +241,8 @@ export class SyncEngine {
       this.state = state;
       this.index = new MemoryIndex();
     }
+    if (scope !== null && state.lastSync === null)
+      return stop("Sync everything once before syncing some notes alone.");
     if (!(await this.options.claimRoot())) {
       return stop(
         `The folder ${settings.root} is not empty. Neon's pages go in an empty or new folder the first time; choose another.`,
@@ -233,10 +268,137 @@ export class SyncEngine {
       confirm: this.options.confirmFirstSync,
       progress: this.options.onProgress ?? (() => undefined),
       save: () => this.save(),
+      scope,
     });
     const done = await run.execute(mode);
+    state.dialect = dialect;
+    state.conflicts = keepConflicts(state.conflicts, done.conflicts, this.now());
     await this.save();
     return done;
+  }
+
+  /** A run over copies of the state and the index, to look with: it changes neither. */
+  private lookingRun(api: SyncApi, dialect: Dialect, state: SyncState): Run {
+    const copy = JSON.parse(JSON.stringify(state)) as SyncState;
+    return new Run({
+      api,
+      vault: this.options.vault,
+      resolver: this.options.links,
+      bases: this.options.bases,
+      settings: this.options.settings(),
+      dialect,
+      lineBreaks: this.options.lineBreaks(),
+      person: copy.person,
+      state: copy,
+      index: new MemoryIndex(state === this.state ? this.index.snapshot() : null),
+      own: new OwnOps(),
+      now: this.now,
+      newRef: this.newRef,
+      sleep: this.sleep,
+      grace: this.options.deleteGrace ?? DELETE_GRACE,
+      confirm: () => Promise.resolve(false),
+      progress: () => undefined,
+      save: () => Promise.resolve(),
+      scope: null,
+    });
+  }
+
+  /** Whether the state is the one for the settings: this server, and this root folder. */
+  private stateFits(state: SyncState): boolean {
+    const settings = this.options.settings();
+    return state.server === settings.server && state.root === settings.root;
+  }
+
+  /**
+   * The vault's changes since the last sync, as the next would find them: notes changed,
+   * created, renamed, moved, deleted or gone. Nothing is written, and Neon is not asked.
+   */
+  async localChanges(): Promise<LocalChanges> {
+    await this.load();
+    const state = this.state!;
+    if (!this.options.settings().syncs || state.lastSync === null || !this.stateFits(state))
+      return { fresh: true, changes: [] };
+    const dialect =
+      this.dialect ??
+      (state.dialect === undefined ? null : dialectOf(state.dialect)) ??
+      DIALECTS[DIALECTS.length - 1]!;
+    const run = this.lookingRun(OFFLINE, dialect, state);
+    return { fresh: false, changes: await run.preview() };
+  }
+
+  /**
+   * Neon's changes since this device last pulled: pages made, changed, renamed, moved, trashed
+   * or out of reach, from a listing of each workspace. Nothing is pulled, and nothing written.
+   */
+  async check(): Promise<IncomingCheck> {
+    const blocked = this.blocker();
+    if (blocked !== null) throw new Error(blocked);
+    await this.load();
+    const api = this.options.api()!;
+    const whoami = await api.whoami();
+    const dialect = dialectOf(whoami.markdown_dialect);
+    if (dialect === null) throw new Error(NEWER_DIALECT);
+    const settings = this.options.settings();
+    const person = whoami.identity.id;
+    const state =
+      this.stateFits(this.state!) && this.state!.person === person
+        ? this.state!
+        : emptyState(settings.server, person, settings.root);
+    const found = await this.lookingRun(api, dialect, state).incoming();
+    return { at: this.now(), ...found };
+  }
+
+  /**
+   * The conflicts kept, each with its note's path as it is now. Those whose copy the person
+   * deleted are settled, and go.
+   */
+  async conflicts(): Promise<StoredConflict[]> {
+    await this.load();
+    const state = this.state!;
+    const kept: StoredConflict[] = [];
+    for (const conflict of state.conflicts) {
+      if (
+        conflict.kind === "copy" &&
+        conflict.copy !== undefined &&
+        !(await this.options.vault.exists(conflict.copy))
+      )
+        continue;
+      kept.push({ ...conflict, path: this.index.page(conflict.pageId)?.path ?? conflict.path });
+    }
+    if (kept.length !== state.conflicts.length) {
+      const ids = new Set(kept.map((conflict) => conflict.id));
+      state.conflicts = state.conflicts.filter((conflict) => ids.has(conflict.id));
+      await this.save();
+    }
+    return kept;
+  }
+
+  /** Forgets a conflict the person dealt with. */
+  async dismissConflict(id: string): Promise<void> {
+    await this.load();
+    const state = this.state!;
+    state.conflicts = state.conflicts.filter((conflict) => conflict.id !== id);
+    await this.save();
+  }
+
+  /** The address of a workspace's page in Neon's web app, at a thread or block when given. */
+  pageUrl(
+    workspaceId: string | null,
+    pageId: string,
+    at: { thread?: string | null; block?: string | null } = {},
+  ): string | null {
+    const settings = this.options.settings();
+    const workspaces = this.state?.workspaces ?? [];
+    const id = workspaceId ?? this.index.page(pageId)?.workspaceId;
+    const workspace =
+      id === undefined
+        ? workspaces.find((entry) => entry.pages[pageId] !== undefined)
+        : workspaces.find((entry) => entry.id === id);
+    if (workspace?.slug === undefined || settings.server === "") return null;
+    const url = `${settings.server}/w/${encodeURIComponent(workspace.slug)}/p/${encodeURIComponent(pageId)}`;
+    if (at.thread) return `${url}?comment=${encodeURIComponent(at.thread)}`;
+    if (at.block) return `${url}?block=${encodeURIComponent(at.block)}`;
+    return url;
   }
 
   /** Whether an event at a path matters to the sync: in the root folder, or a synced file. */
@@ -365,6 +527,10 @@ export class SyncEngine {
       }
       this.index.removePage(item.pageId);
       await this.options.bases.prune(item.pageId, null);
+    } else if (choice === "restore" && item.kind === "moved-out") {
+      // It syncs again: the next sync brings the page back into the root folder, and the note
+      // moved out stays the person's.
+      state.unlinked = state.unlinked.filter((id) => id !== item.pageId);
     } else if (choice === "restore") {
       if (api === null) throw new Error("Connect this device to Neon first.");
       const record = this.index.page(item.pageId);
@@ -404,6 +570,14 @@ export class SyncEngine {
     await this.save();
   }
 }
+
+/** A Neon that answers nothing, for looking at the vault alone. */
+const OFFLINE = new Proxy(
+  {},
+  {
+    get: () => () => Promise.reject(new Error("Looking at the vault asks Neon nothing.")),
+  },
+) as SyncApi;
 
 export function messageOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);

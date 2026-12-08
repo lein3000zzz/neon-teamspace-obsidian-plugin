@@ -14,6 +14,7 @@
 import type { PageAccess, PageKind, Place } from "../api/types";
 import { sha256 } from "./hash";
 import type { FileRecord, IndexSnapshot, PageRecord, ParentKey } from "./index-store";
+import type { SyncConflict } from "./result";
 
 /** A page as Neon's listing last gave it. */
 export interface RemotePage {
@@ -41,6 +42,8 @@ export interface TeamspaceRecord {
 export interface WorkspaceRecord {
   id: string;
   name: string;
+  /** Its part of the web app's addresses, `/w/<slug>/…`; absent in a state saved before it. */
+  slug?: string;
   /** Its folder in the root folder. */
   folder: string;
   /** The folder of the person's private pages in it, `Private` unless a teamspace has that name. */
@@ -95,6 +98,14 @@ export type AskItem =
   /** Its note was moved out of the root folder, which stops syncing it: trash the page too? */
   | { kind: "moved-out"; pageId: string; path: string; title: string };
 
+/** A conflict a sync found, kept until the person dismisses it or deletes its copy. */
+export type StoredConflict = SyncConflict & {
+  /** The same for the same conflict found again, so it is kept once. */
+  id: string;
+  /** When the sync found it. */
+  at: number;
+};
+
 /** Everything a device keeps. */
 export interface SyncState {
   version: 1;
@@ -102,8 +113,10 @@ export interface SyncState {
   server: string;
   person: string;
   root: string;
-  /** When the last sync ended, or null before the first. */
+  /** When the last sync of everything ended, or null before the first. */
   lastSync: number | null;
+  /** The server's markdown dialect as the last sync found it, for reading notes between syncs. */
+  dialect?: number;
   index: IndexSnapshot;
   workspaces: WorkspaceRecord[];
   events: LocalEvent[];
@@ -111,6 +124,8 @@ export interface SyncState {
   ask: AskItem[];
   /** The pages the person stopped syncing, whose notes stay as they are. */
   unlinked: string[];
+  /** The conflicts found and not yet dismissed, oldest first. */
+  conflicts: StoredConflict[];
 }
 
 /** An empty state for a server, a person and a root folder. */
@@ -127,7 +142,29 @@ export function emptyState(server: string, person: string, root: string): SyncSt
     inflight: [],
     ask: [],
     unlinked: [],
+    conflicts: [],
   };
+}
+
+/** How many conflicts the state keeps: the newest, once there are more. */
+export const KEPT_CONFLICTS = 200;
+
+/** The key that tells one conflict from another. */
+export function conflictId(conflict: SyncConflict): string {
+  return conflict.kind === "block"
+    ? `block ${conflict.pageId} ${conflict.blockId}`
+    : `copy ${conflict.pageId} ${conflict.copy ?? conflict.reason}`;
+}
+
+/** The conflicts kept, with those a sync found added: one of each, the newest last. */
+export function keepConflicts(
+  kept: readonly StoredConflict[],
+  found: readonly SyncConflict[],
+  at: number,
+): StoredConflict[] {
+  const added = found.map((conflict) => ({ ...conflict, id: conflictId(conflict), at }));
+  const ids = new Set(added.map((conflict) => conflict.id));
+  return [...kept.filter((conflict) => !ids.has(conflict.id)), ...added].slice(-KEPT_CONFLICTS);
 }
 
 /** Where the state's files are kept: in Obsidian, a folder of the plugin's own. */

@@ -23,6 +23,11 @@
  *    the conflicts folder and Neon's takes its place. Deletes whose grace passed trash their
  *    pages, but for a page with sub-pages, which asks.
  *
+ * A sync of some notes and folders alone, "Sync this only", does the same for the pages whose
+ * notes are in them, or that a pull would put in them, and leaves the rest as it is for the next
+ * sync of everything: their events stay written down, and the listing's cursor stays where it
+ * was, so that sync lists every change since the last one.
+ *
  * The base of a note is never newer than its text: a crash between writing a note and saving
  * the index leaves the old base, and merging a note on an older base is safe, as Neon counts a
  * change the page already has once.
@@ -60,6 +65,13 @@ import {
   type SyncResult,
 } from "./result";
 import type { AskItem, Inflight, RemotePage, SyncState, WorkspaceRecord } from "./state";
+import {
+  byPath,
+  type IncomingChange,
+  type IncomingKind,
+  type LocalChange,
+  type LocalKind,
+} from "./status";
 import { mergeTexts, textChanges } from "./text-diff";
 import { walk, type VaultAdapter } from "./vault";
 
@@ -82,6 +94,8 @@ export interface RunContext {
   confirm: (plan: FirstSyncPlan) => Promise<boolean>;
   progress: (progress: SyncProgress) => void;
   save: () => Promise<void>;
+  /** The notes and folders to sync, or null for everything. */
+  scope: readonly string[] | null;
 }
 
 /** How a synced note stands against its base. */
@@ -170,10 +184,13 @@ export class Run {
   /** Attachments downloaded in this sync, by URL. */
   private readonly downloaded = new Set<string>();
   private mode: SyncMode = "sync";
+  /** The notes and folders to sync, or null for everything; they follow a rename this sync makes. */
+  private scope: string[] | null;
 
   constructor(private readonly ctx: RunContext) {
     this.result = emptyResult("sync");
     this.root = ctx.settings.root;
+    this.scope = ctx.scope === null ? null : [...ctx.scope];
     this.codec = {
       dialect: ctx.dialect,
       lineBreaks: ctx.lineBreaks,
@@ -190,6 +207,23 @@ export class Run {
     return this.mode !== "pull";
   }
 
+  /** Whether a path is in what this sync syncs. */
+  private inScope(path: string | null | undefined): boolean {
+    if (this.scope === null) return true;
+    if (path === null || path === undefined) return false;
+    return this.scope.some((entry) => within(path, entry));
+  }
+
+  /** Adds a path to what this sync syncs. */
+  private widen(path: string): void {
+    if (this.scope !== null && !this.inScope(path)) this.scope.push(path);
+  }
+
+  /** Whether a synced note is in what this sync syncs, where it is now or where it was. */
+  private recordInScope(record: PageRecord): boolean {
+    return this.inScope(record.path) || this.inScope(record.syncedPath);
+  }
+
   async execute(mode: SyncMode): Promise<SyncResult> {
     this.mode = mode;
     this.result.mode = mode;
@@ -202,6 +236,9 @@ export class Run {
       this.result.ran = false;
       return this.finish();
     }
+
+    // A workspace newly chosen waits for a sync of everything.
+    if (this.scope !== null) listed = listed.filter((entry) => entry.previous !== null);
 
     // The first sync of a device, or of a workspace newly chosen, counts what it will make and
     // asks first.
@@ -226,7 +263,8 @@ export class Run {
     for (const entry of listed) {
       try {
         await this.syncWorkspace(entry, fresh);
-        if (this.pulls) {
+        // The cursor moves on once every page's changes are in.
+        if (this.pulls && this.scope === null) {
           entry.workspace.cursor = entry.cursor;
           this.putWorkspace(entry.workspace);
         }
@@ -242,8 +280,8 @@ export class Run {
       this.ctx.settings.workspaces.includes(workspace.id),
     );
     if (
-      this.result.errors.length === 0 ||
-      this.result.pulled.length + this.result.pushed.length > 0
+      this.scope === null &&
+      (this.result.errors.length === 0 || this.result.pulled.length + this.result.pushed.length > 0)
     )
       state.lastSync = this.ctx.now();
     return this.finish();
@@ -366,6 +404,7 @@ export class Run {
           workspace: {
             id: summary.id,
             name: summary.name,
+            slug: summary.slug,
             folder: folders.get(summary.id)!,
             privateFolder: spaces.privateFolder,
             teamspaces: spaces.teamspaces,
@@ -456,15 +495,18 @@ export class Run {
   private async intake(fresh: boolean): Promise<void> {
     const { state, index, vault } = this.ctx;
     const now = this.ctx.now();
-    // Deletes still in their grace stay, for their timers to confirm.
+    // Deletes still in their grace stay, for their timers to confirm, and so do those of notes
+    // this sync leaves alone, for the next sync of everything.
     const events = state.events;
     state.events = events.filter(
-      (event) => event.kind === "delete" && !event.confirmed && now - event.at < this.ctx.grace,
+      (event) =>
+        event.kind === "delete" &&
+        (event.confirmed ? !this.inScope(event.path) : now - event.at < this.ctx.grace),
     );
     const confirmed = new Set<string>();
     for (const event of events) {
       if (event.kind === "rename") this.applyRename(event.from, event.to);
-      else if (event.confirmed) confirmed.add(event.path);
+      else if (event.confirmed && this.inScope(event.path)) confirmed.add(event.path);
     }
 
     const { files } = await walk(vault, this.root);
@@ -499,6 +541,7 @@ export class Run {
     );
     for (const record of index.pages()) {
       if (present.has(record.path) || !within(record.path, this.root)) continue;
+      if (!this.inScope(record.path)) continue;
       if (confirmed.has(record.path)) this.toTrash.add(record.id);
       else if (waiting.has(record.path)) continue;
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
@@ -513,17 +556,24 @@ export class Run {
         .filter((record) => record.path !== record.syncedPath && present.has(record.path))
         .map((record) => record.path);
       for (const path of [...this.unknown, ...placed]) {
+        if (!this.inScope(path)) continue;
         const parts = path.slice(this.root.length + 1).split("/");
         for (let depth = 3; depth < parts.length; depth += 1) {
           const folder = joinPath(this.root, ...parts.slice(0, depth));
           const folderNote = `${folder}.md`;
-          if (present.has(folderNote) || this.unknown.has(folderNote)) continue;
+          // A new note's folder's page is made with it, whatever else this sync leaves.
+          if (this.unknown.has(folderNote)) {
+            this.widen(folderNote);
+            continue;
+          }
+          if (present.has(folderNote)) continue;
           // A folder with a page already, its note synced or not, needs none.
           if (this.folderPage(folder) !== null) continue;
           this.ctx.own.create(folderNote);
           await vault.write(folderNote, "", null);
           present.add(folderNote);
           this.unknown.add(folderNote);
+          this.widen(folderNote);
         }
       }
     }
@@ -594,6 +644,7 @@ export class Run {
     // Pages trashed, gone or out of reach.
     if (this.pulls) {
       for (const record of records()) {
+        if (!this.recordInScope(record)) continue;
         const remote = workspace.pages[record.id];
         if (remote !== undefined && syncable(remote, workspace)) continue;
         if (remote === undefined && !entry.complete) continue;
@@ -617,6 +668,7 @@ export class Run {
       if (local.parent === null) {
         // Into a folder whose page the push makes first: the move waits for it.
         keep.set(record.id, { parent: null, path: record.path, name: null });
+        if (!this.recordInScope(record)) continue;
         placeChanges.push({
           id: record.id,
           title: local.title === record.title ? null : local.title,
@@ -628,9 +680,12 @@ export class Run {
       const parentHere = local.parent !== record.parent;
       const titleThere = this.pulls && remote.title !== record.title;
       const parentThere = this.pulls && remote.parent !== record.parent;
+      // A note this sync leaves alone keeps its name, for the next sync of everything to send.
+      const chosen = this.recordInScope(record);
       if (
-        (titleHere && titleThere && local.title !== remote.title) ||
-        (parentHere && parentThere && local.parent !== remote.parent)
+        chosen &&
+        ((titleHere && titleThere && local.title !== remote.title) ||
+          (parentHere && parentThere && local.parent !== remote.parent))
       ) {
         this.result.conflicts.push({
           kind: "copy",
@@ -660,6 +715,7 @@ export class Run {
         path: record.path,
         name: sendTitle ? stemOf(record.path) : null,
       });
+      if (!chosen) continue;
       placeChanges.push({
         id: record.id,
         title: sendTitle ? local.title : null,
@@ -680,16 +736,25 @@ export class Run {
           [...this.unknown].filter((path) => parentOf(path) === folder).map(stemOf),
       });
       const sending = new Set(placeChanges.map((change) => change.id));
-      await this.moveNotes(laid.order, laid.notes, sending);
+      // The pages this sync pulls: those whose notes are in what it syncs, or that it would put
+      // there; every page in a sync of everything.
+      const picked = (id: string): boolean => {
+        if (this.scope === null) return true;
+        const record = index.page(id);
+        return (record !== null && this.recordInScope(record)) || this.inScope(laid.notes.get(id));
+      };
+      const order = laid.order.filter(picked);
+      await this.moveNotes(order, laid.notes, sending, picked);
       // The notes are where Neon has their pages now: that is the place the next sync compares
-      // a rename or move made here with. One made here and not yet sent keeps the old.
+      // a rename or move made here with. One made here and not yet sent keeps the old, and so
+      // does a note this sync leaves alone.
       for (const record of records()) {
         const remote = workspace.pages[record.id];
-        if (remote === undefined || sending.has(record.id)) continue;
+        if (remote === undefined || sending.has(record.id) || !picked(record.id)) continue;
         if (record.parent !== remote.parent || record.title !== remote.title)
           index.putPage({ ...record, parent: remote.parent, title: remote.title });
       }
-      await this.pullContent(workspace, laid.order, laid.notes);
+      await this.pullContent(workspace, order, laid.notes);
       await this.refreshLinks(workspace);
       await this.ctx.save();
     }
@@ -705,7 +770,8 @@ export class Run {
       await this.trashPages(workspace);
     } else {
       for (const record of records()) {
-        if (this.notes.get(record.id)?.kind === "dirty") this.result.waiting.push(record.path);
+        if (this.notes.get(record.id)?.kind === "dirty" && this.recordInScope(record))
+          this.result.waiting.push(record.path);
       }
     }
   }
@@ -745,6 +811,10 @@ export class Run {
           this.unknown.add(`${to}${path.slice(from.length)}`);
         }
       }
+      this.scope =
+        this.scope?.map((path) =>
+          within(path, from) ? `${to}${path.slice(from.length)}` : path,
+        ) ?? null;
     }
   }
 
@@ -821,6 +891,7 @@ export class Run {
       if (
         index.page(id) !== null ||
         !this.unknown.has(path) ||
+        !this.inScope(path) ||
         this.ctx.state.unlinked.includes(id)
       )
         continue;
@@ -875,11 +946,12 @@ export class Run {
     };
   }
 
-  /** Moves notes to where the tree puts them, parents first. */
+  /** Moves notes to where the tree puts them, parents first; never one of a page not `picked`. */
   private async moveNotes(
     order: readonly string[],
     notes: Map<string, string>,
     pending: ReadonlySet<string>,
+    picked: (id: string) => boolean,
   ): Promise<void> {
     const { index, vault, own } = this.ctx;
     const left = new Set<string>();
@@ -892,6 +964,8 @@ export class Run {
         continue;
       }
       const occupant = index.pageAt(target);
+      // A note this sync leaves alone is in the way: the sync of everything moves both.
+      if (occupant !== null && occupant.id !== id && !picked(occupant.id)) continue;
       if (occupant !== null && occupant.id !== id) {
         // Another page's note is there and moves later: out of the way first.
         const aside = joinPath(
@@ -1206,12 +1280,15 @@ export class Run {
     const { state, vault } = this.ctx;
     const base = joinPath(this.root, workspace.folder);
     const paths = [...this.unknown]
-      .filter((path) => within(path, base))
+      .filter((path) => within(path, base) && this.inScope(path))
       .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
     // A create sent before whose note is gone is not sent again.
     state.inflight = state.inflight.filter(
       (entry) =>
-        entry.kind !== "create" || entry.workspaceId !== workspace.id || paths.includes(entry.path),
+        entry.kind !== "create" ||
+        entry.workspaceId !== workspace.id ||
+        !this.inScope(entry.path) ||
+        paths.includes(entry.path),
     );
     for (const path of paths) {
       this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
@@ -1415,7 +1492,9 @@ export class Run {
       .pages()
       .filter(
         (record) =>
-          record.workspaceId === workspace.id && this.notes.get(record.id)?.kind === "dirty",
+          record.workspaceId === workspace.id &&
+          this.notes.get(record.id)?.kind === "dirty" &&
+          this.recordInScope(record),
       )
       .map((record) => record.id);
     let done = 0;
@@ -1524,6 +1603,8 @@ export class Run {
     index.putPage({
       ...record,
       revision,
+      // The page's content changed, to a number Neon's answer does not give: the next listing's.
+      contentSeq: null,
       stamp,
       // Only a merge that brought Neon's changes in makes the text sent an older copy: going
       // back on the person's own change is theirs to do.
@@ -1680,6 +1761,126 @@ export class Run {
       this.toTrash.delete(id);
       this.result.pushed.push({ pageId: id, path: record.path, kind: "trashed" });
     }
+  }
+
+  // Looking without syncing, on copies of the state and the index.
+
+  /** The vault's changes as a sync would find them, written nowhere. */
+  async preview(): Promise<LocalChange[]> {
+    // A pull's look at the vault, which makes no page notes for new folders.
+    this.mode = "pull";
+    const { state, index } = this.ctx;
+    const asked = new Set(state.ask.map((item) => item.pageId));
+    await this.intake(false);
+    const changes: LocalChange[] = [];
+    for (const record of index.pages()) {
+      if (this.toTrash.has(record.id)) {
+        changes.push({ path: record.path, pageId: record.id, kinds: ["deleted"] });
+        continue;
+      }
+      const note = this.notes.get(record.id);
+      if (note === undefined) continue;
+      const kinds: LocalKind[] = [];
+      if (note.kind === "dirty" || note.kind === "no-base") kinds.push("changed");
+      const placed = record.path !== record.syncedPath;
+      if (placed)
+        kinds.push(parentOf(record.path) === parentOf(record.syncedPath) ? "renamed" : "moved");
+      if (kinds.length === 0) continue;
+      changes.push({
+        path: record.path,
+        pageId: record.id,
+        kinds,
+        ...(placed ? { from: record.syncedPath } : {}),
+      });
+    }
+    for (const event of state.events) {
+      if (event.kind !== "delete" || event.confirmed) continue;
+      const record = index.pageAt(event.path);
+      changes.push({
+        path: event.path,
+        pageId: record?.id ?? null,
+        kinds: ["deleted"],
+        pending: true,
+      });
+    }
+    for (const item of state.ask) {
+      if (asked.has(item.pageId)) continue;
+      changes.push({
+        path: item.path,
+        pageId: item.pageId,
+        kinds: [item.kind === "moved-out" ? "moved-out" : "missing"],
+      });
+    }
+    for (const path of this.unknown) changes.push({ path, pageId: null, kinds: ["created"] });
+    return changes.sort(byPath);
+  }
+
+  /** Neon's changes since this device last pulled, from a listing, pulled nowhere. */
+  async incoming(): Promise<{ changes: IncomingChange[]; errors: string[] }> {
+    this.mode = "pull";
+    const { index, state } = this.ctx;
+    const listed = await this.list();
+    const changes: IncomingChange[] = [];
+    // Pages this device changed in Neon since it last read their number: theirs or another's?
+    const unsure: Array<{ change: IncomingChange; record: PageRecord }> = [];
+    for (const { workspace, complete } of listed) {
+      const laid = layout({
+        root: this.root,
+        workspace,
+        record: (id) => index.page(id),
+        kept: new Map(),
+        taken: () => [],
+      });
+      const change = (
+        page: { id: string; title: string },
+        path: string | null,
+        kinds: IncomingKind[],
+      ): IncomingChange => ({
+        pageId: page.id,
+        workspaceId: workspace.id,
+        title: page.title,
+        path,
+        kinds,
+      });
+      for (const page of Object.values(workspace.pages)) {
+        if (state.unlinked.includes(page.id)) continue;
+        const record = index.page(page.id);
+        if (!syncable(page, workspace)) {
+          if (record !== null)
+            changes.push(change(page, record.path, [page.trashed ? "trashed" : "removed"]));
+          continue;
+        }
+        if (record === null) {
+          changes.push(change(page, laid.notes.get(page.id) ?? null, ["created"]));
+          continue;
+        }
+        const kinds: IncomingKind[] = [];
+        if (page.contentSeq !== record.contentSeq) kinds.push("changed");
+        if (page.title !== record.title) kinds.push("renamed");
+        if (page.parent !== record.parent) kinds.push("moved");
+        if (kinds.length === 0) continue;
+        const found = change(page, record.path, kinds);
+        if (record.contentSeq === null && kinds.includes("changed"))
+          unsure.push({ change: found, record });
+        changes.push(found);
+      }
+      if (complete) {
+        for (const record of index.pages()) {
+          if (record.workspaceId === workspace.id && workspace.pages[record.id] === undefined)
+            changes.push(change(record, record.path, ["removed"]));
+        }
+      }
+    }
+    // The page as this device last sent it is no change to bring back.
+    await pool(unsure, READS_AT_ONCE, async ({ change, record }) => {
+      const page = await this.retry(() => this.ctx.api.pageMarkdown(record.id)).catch(() => null);
+      if (page !== null && page.revision === record.revision)
+        change.kinds = change.kinds.filter((kind) => kind !== "changed");
+    });
+    return {
+      changes: changes.filter((entry) => entry.kinds.length > 0).sort(byPath),
+      errors: this.result.errors.map((error) => error.message),
+    };
   }
 }
 
