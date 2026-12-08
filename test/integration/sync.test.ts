@@ -411,6 +411,63 @@ describe.skipIf(SERVER === "")("syncing with a real Neon", () => {
     expect(a.vault.text(general("Retro.md"))).toBe("What went well.\n");
   });
 
+  it("tells both sides' changes without syncing, and syncs one note alone", async () => {
+    await a.engine.sync();
+    const retro = (await mate.workspacePages(workspace)).pages.find(
+      (page) => page.title === "Retro",
+    )!.id;
+    await edit(retro, "What went well.", "What went well, says the team.");
+    const ideas = (
+      await mate.createPage(
+        workspace,
+        { teamspace_id: teamspace },
+        { title: "Ideas", markdown: "Some ideas." },
+      )
+    ).id;
+    await a.vault.write(general("Gallery.md"), "Pictures\n\n![[Pasted image.png]]\n\nMore soon.\n");
+
+    // The check lists Neon's changes, this device's own pushes not among them, and pulls nothing.
+    const check = await a.engine.check();
+    expect(check.errors).toEqual([]);
+    expect(check.changes.map((change) => [change.pageId, change.kinds])).toEqual([
+      [ideas, ["created"]],
+      [retro, ["changed"]],
+    ]);
+    expect(a.vault.text(general("Retro.md"))).toBe("What went well.\n");
+    expect((await a.engine.localChanges()).changes).toEqual([
+      expect.objectContaining({ path: general("Gallery.md"), kinds: ["changed"] }),
+    ]);
+
+    // Syncing Retro alone brings its change, and nothing else either way.
+    const one = await a.engine.sync("sync", [general("Retro.md")]);
+    expect(one.errors).toEqual([]);
+    expect(a.vault.text(general("Retro.md"))).toBe("What went well, says the team.\n");
+    expect(a.vault.text(general("Ideas.md"))).toBeNull();
+    expect(one.pushed).toEqual([]);
+
+    const all = await a.engine.sync();
+    expect(all.errors).toEqual([]);
+    expect(a.vault.text(general("Ideas.md"))).toBe("Some ideas.\n");
+    expect(all.pushed).toEqual([
+      expect.objectContaining({ kind: "merged", path: general("Gallery.md") }),
+    ]);
+    expect((await a.engine.check()).changes).toEqual([]);
+  });
+
+  it("keeps the conflicts found, linking to their comment threads in Neon's web app", async () => {
+    const kept = await a.engine.conflicts();
+    const block = kept.find((conflict) => conflict.kind === "block");
+    expect(block).toBeDefined();
+    if (block?.kind !== "block") return;
+    expect(block.threadId).not.toBeNull();
+    const url = a.engine.pageUrl(null, block.pageId, { thread: block.threadId });
+    expect(url).toMatch(new RegExp(`^${SERVER}/w/[^/]+/p/${roadmap}\\?comment=${block.threadId}$`));
+    // The web app answers the address with its page.
+    const page = await send(url!);
+    expect(page.status).toBe(200);
+    expect(page.headers.get("content-type")).toMatch(/text\/html/);
+  });
+
   it("settles: a sync with nothing new changes nothing on either side", async () => {
     for (const entry of [a, b]) {
       const first = await entry.engine.sync();
