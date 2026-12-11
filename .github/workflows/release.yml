@@ -1,0 +1,79 @@
+# Releases the plugin when a tag naming a version is pushed: X.Y.Z, or X.Y.Z-beta.N for a beta,
+# which BRAT installs and Obsidian's directory does not take. The run fails unless manifest.json,
+# package.json and versions.json name the tag's version. It runs the checks CI runs, builds,
+# tests the install, attests the provenance of the release files, and attaches main.js,
+# manifest.json and styles.css to a GitHub release, a beta's marked as a pre-release.
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+      - "[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      # The release and its files.
+      contents: write
+      # The certificate the attestation is signed with, and the attestation itself.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Bun that package.json pins in packageManager, which installs and runs the scripts.
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # The Node that Vitest, ESLint and esbuild's script run on.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: Install
+        run: bun install --frozen-lockfile
+      - name: Check that the files name the tag's version
+        id: version
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bun scripts/release.ts check "$TAG" >> "$GITHUB_OUTPUT"
+      - name: Check
+        run: bun run check
+      - name: Build
+        run: bun run build
+      - name: Test install into a vault folder
+        run: bun run install-check
+      - name: Attest the release files' provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            main.js
+            manifest.json
+            styles.css
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          NOTES: |
+            Install it through BRAT, from this repository: see the README.
+
+            The files carry a build provenance attestation. To check one:
+            `gh attestation verify main.js --repo ${{ github.repository }}`
+        run: |
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "$NOTES" --generate-notes)
+          if [ "$PRERELEASE" = "true" ]; then
+            flags+=(--prerelease --latest=false)
+          fi
+          gh release create "$TAG" main.js manifest.json styles.css "${flags[@]}"

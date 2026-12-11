@@ -1,0 +1,133 @@
+# Checks every pull request into dev or main, and every push to them: the types, the lint with
+# Obsidian's rules, the formatting, the tests, the build with a test install of what it built, and
+# a secret scan. Branch protection needs one required check, `All checks`, which passes when every
+# other job passed. A newer push cancels the run before it on the same branch or pull request.
+name: CI
+
+on:
+  pull_request:
+    branches: [dev, main]
+  push:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  types:
+    name: Types
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - &checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The Bun that package.json pins in packageManager, which installs and runs the scripts.
+      - &setup-bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: package.json
+      # The Node that Vitest, ESLint and esbuild's script run on.
+      - &setup-node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - &install
+        name: Install
+        run: bun install --frozen-lockfile
+      - run: bun run typecheck
+
+  lint:
+    name: Lint
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-bun
+      - *setup-node
+      - *install
+      - run: bun run lint
+
+  format:
+    name: Formatting
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-bun
+      - *setup-node
+      - *install
+      - run: bun run format:check
+
+  test:
+    name: Tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-bun
+      - *setup-node
+      - *install
+      - run: bun run test
+
+  build:
+    name: Build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - *checkout
+      - *setup-bun
+      - *setup-node
+      - *install
+      - run: bun run build
+      - name: Test install into a vault folder
+        run: bun run install-check
+
+  secrets:
+    name: Secret scan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      # Gitleaks from its own image, over the commits a pull request or a push adds, or the whole
+      # history when there is no earlier commit to start from. It reads the history alone, with no
+      # files checked out beside it.
+      - name: Gitleaks
+        env:
+          GITLEAKS_IMAGE: ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          if git cat-file -e "$BASE^{commit}" 2>/dev/null; then
+            range="$BASE..$HEAD"
+          else
+            range="$HEAD"
+          fi
+          echo "Scanning $(git rev-list --count "$range") commit(s): $range"
+          docker run --rm -v "$PWD/.git:/repo/.git:ro" -w /repo "$GITLEAKS_IMAGE" \
+            git --no-banner --redact --verbose --ignore-gitleaks-allow --log-opts="$range" .
+
+  all:
+    name: All checks
+    if: always()
+    needs: [types, lint, format, test, build, secrets]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: Every job passed
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<<"$RESULTS")
+          if [ -n "$failed" ]; then
+            echo "$failed"
+            exit 1
+          fi

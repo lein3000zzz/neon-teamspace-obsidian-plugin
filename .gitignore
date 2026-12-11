@@ -7,3 +7,6 @@ coverage/
 .env
 .env.*
 data.json
+# What the end-to-end tests leave: screenshots, and Obsidian downloaded outside the container.
+test/e2e/screens/
+test/e2e/.obsidian-cache/

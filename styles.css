@@ -1,0 +1,227 @@
+/* A setting whose value cannot be saved says why in its description. */
+.neon-teamspace-problem {
+  color: var(--text-error);
+}
+
+/* The Neon panel: Obsidian's own sizes and colours, so it follows the theme. */
+.neon-teamspace-panel {
+  padding: 0 var(--size-4-2) var(--size-4-4);
+  font-size: var(--font-ui-small);
+}
+
+/* The panel holds the focus while a sync disables the button that had it: no ring round it. */
+.neon-teamspace-panel:focus {
+  outline: none;
+}
+
+.neon-teamspace-status {
+  padding: var(--size-4-1) var(--size-4-2) var(--size-4-2);
+  color: var(--text-muted);
+}
+
+.neon-teamspace-status.neon-teamspace-busy {
+  color: var(--text-normal);
+}
+
+.neon-teamspace-section {
+  margin-top: var(--size-4-2);
+}
+
+.neon-teamspace-section-heading {
+  margin: 0;
+}
+
+/* Over Obsidian's `button:not(.clickable-icon)`, which gives every button a background and a
+   shadow: these are rows and headings, not buttons to look at. */
+.neon-teamspace-panel button.neon-teamspace-section-toggle {
+  display: flex;
+  align-items: center;
+  gap: var(--size-4-1);
+  width: 100%;
+  padding: var(--size-4-1) var(--size-4-2);
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  border-radius: var(--radius-s);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  font-weight: var(--font-semibold);
+  text-align: start;
+  justify-content: flex-start;
+  height: auto;
+}
+
+.neon-teamspace-panel button.neon-teamspace-section-toggle:hover {
+  background: var(--background-modifier-hover);
+}
+
+.neon-teamspace-chevron {
+  display: flex;
+  color: var(--icon-color);
+}
+
+.neon-teamspace-chevron svg {
+  width: var(--icon-xs);
+  height: var(--icon-xs);
+}
+
+.neon-teamspace-section-title {
+  flex: 1;
+}
+
+.neon-teamspace-count {
+  padding: 0 var(--size-4-1);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-border);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+  font-weight: var(--font-normal);
+}
+
+.neon-teamspace-section-body {
+  padding-inline-start: var(--size-4-2);
+}
+
+.neon-teamspace-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.neon-teamspace-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 var(--size-4-1);
+  padding: var(--size-2-1) 0;
+  border-radius: var(--radius-s);
+}
+
+.neon-teamspace-row:hover {
+  background: var(--background-modifier-hover);
+}
+
+.neon-teamspace-row-main {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 var(--size-4-1);
+  min-width: 0;
+  padding: var(--size-2-1) var(--size-4-1);
+  color: var(--text-normal);
+  font-size: var(--font-ui-small);
+  text-align: start;
+  justify-content: flex-start;
+  height: auto;
+}
+
+/* Over Obsidian's `button:not(.clickable-icon)`, as the section headings. Its buttons keep their
+   text on one line, so a long folder would run under the row's own buttons: let it wrap. */
+.neon-teamspace-panel button.neon-teamspace-row-main {
+  background: transparent;
+  box-shadow: none;
+  border: none;
+  cursor: var(--cursor);
+  white-space: normal;
+}
+
+/* The buttons above drop Obsidian's shadow, which is also its focus ring: keep the ring. */
+.neon-teamspace-panel button.neon-teamspace-section-toggle:focus-visible,
+.neon-teamspace-panel button.neon-teamspace-row-main:focus-visible {
+  box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
+}
+
+.neon-teamspace-name {
+  overflow-wrap: anywhere;
+}
+
+.neon-teamspace-folder {
+  color: var(--text-faint);
+  font-size: var(--font-ui-smaller);
+  overflow-wrap: anywhere;
+}
+
+/* The word says the kind of change in the text colour, which reads in either theme; the colour
+   of the kind is a bar beside it, not the text's. */
+.neon-teamspace-tag {
+  padding: 0 var(--size-4-1) 0 calc(var(--size-4-1) + 3px);
+  border-radius: var(--radius-s);
+  background: var(--background-modifier-border);
+  color: var(--text-normal);
+  font-size: var(--font-ui-smaller);
+}
+
+.neon-teamspace-tag-new {
+  box-shadow: inset 3px 0 0 var(--color-green);
+}
+
+.neon-teamspace-tag-changed {
+  box-shadow: inset 3px 0 0 var(--color-orange);
+}
+
+.neon-teamspace-tag-deleted,
+.neon-teamspace-tag-trashed,
+.neon-teamspace-tag-missing,
+.neon-teamspace-tag-out-of-reach {
+  box-shadow: inset 3px 0 0 var(--color-red);
+}
+
+.neon-teamspace-tag-renamed,
+.neon-teamspace-tag-moved,
+.neon-teamspace-tag-moved-out {
+  box-shadow: inset 3px 0 0 var(--color-blue);
+}
+
+.neon-teamspace-row-actions {
+  display: flex;
+  gap: var(--size-2-1);
+}
+
+.neon-teamspace-detail {
+  flex-basis: 100%;
+  padding: 0 var(--size-4-1) var(--size-2-1);
+  color: var(--text-muted);
+  font-size: var(--font-ui-smaller);
+}
+
+.neon-teamspace-detail.mod-warning,
+.neon-teamspace-empty.mod-warning {
+  color: var(--text-error);
+}
+
+.neon-teamspace-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--size-4-1);
+  padding: var(--size-2-1) var(--size-4-1) var(--size-4-1);
+}
+
+.neon-teamspace-empty {
+  margin: var(--size-4-1) 0;
+  padding: 0 var(--size-4-1);
+  color: var(--text-muted);
+}
+
+/* The status bar item, when questions or conflicts wait in the panel. */
+.neon-teamspace-attention {
+  color: var(--text-accent);
+}
+
+/* The first sync's question: what it will write, line by line. */
+.neon-teamspace-plan {
+  display: grid;
+  grid-template-columns: auto auto;
+  justify-content: start;
+  gap: var(--size-4-1) var(--size-4-4);
+  margin: 0 0 var(--size-4-3);
+}
+
+.neon-teamspace-plan dt {
+  color: var(--text-muted);
+}
+
+.neon-teamspace-plan dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
