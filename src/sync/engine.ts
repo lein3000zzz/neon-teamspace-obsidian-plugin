@@ -155,7 +155,7 @@ const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
   "openNote",
 ];
 
-/** How long after the last of a burst of vault events their save waits. */
+/** How often a burst of vault events is saved while it lasts. */
 const EVENT_SAVE_DELAY = 1_000;
 
 /** What tells a list of events changed: their number, those confirmed or many, and the last. */
@@ -207,6 +207,8 @@ export class SyncEngine {
   private paths: CurrentPaths | null = null;
   /** The save armed for the events written down, which a burst of them shares. */
   private eventSave: number | null = null;
+  /** Whether events came since the last save of them. */
+  private eventsWaiting = false;
   /** Whether the plugin unloaded: nothing runs or is written from then on. */
   private stopped = false;
   /** When the deletes of the last minute were made, to tell many at once. */
@@ -741,12 +743,26 @@ export class SyncEngine {
     if (eventsMark(this.state!.events) !== before) this.saveSoon();
   }
 
-  /** Saves the state a moment after the last of a burst of events. */
+  /**
+   * Saves the events written down: the first of a burst at once, as the app may quit a moment
+   * later, and the rest once a second while they come, as a folder moved tells of each file.
+   */
   private saveSoon(): void {
-    if (this.eventSave !== null) return;
+    if (this.eventSave !== null) {
+      this.eventsWaiting = true;
+      return;
+    }
+    void this.save();
+    this.armEventSave();
+  }
+
+  private armEventSave(): void {
+    this.eventsWaiting = false;
     this.eventSave = this.options.timers.setTimeout(() => {
       this.eventSave = null;
+      if (!this.eventsWaiting) return;
       void this.save();
+      this.armEventSave();
     }, EVENT_SAVE_DELAY);
   }
 
@@ -755,7 +771,8 @@ export class SyncEngine {
     if (this.eventSave === null) return;
     this.options.timers.clearTimeout(this.eventSave);
     this.eventSave = null;
-    void this.save();
+    if (this.eventsWaiting) void this.save();
+    this.eventsWaiting = false;
   }
 
   /** Confirms the deletes of a page's note once the grace passes. */

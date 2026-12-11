@@ -335,7 +335,7 @@ describe("a device whose index is gone", () => {
 });
 
 describe("the vault's events", () => {
-  it("are saved once a burst of them ends, a folder's moves together", async () => {
+  it("are saved at once, and once more as a burst of them ends, a folder's moves together", async () => {
     const h = harness();
     const top = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Top", "t");
     for (const title of ["A", "B", "C", "D", "E"])
@@ -348,11 +348,37 @@ describe("the vault's events", () => {
     for (const title of ["A", "B", "C", "D", "E"])
       h.engine.noteRenamed(`${GENERAL}/Top/${title}.md`, `${GENERAL}/Renamed/${title}.md`);
     await settle();
-    expect(saves()).toBe(before);
+    // The first at once, as the app may quit a moment later; the rest as the burst ends.
+    expect(saves()).toBe(before + 1);
 
     h.timers.advance(1_000);
     await settle();
-    expect(saves()).toBe(before + 1);
+    expect(saves()).toBe(before + 2);
+    h.timers.advance(1_000);
+    await settle();
+    expect(saves()).toBe(before + 2);
+  });
+
+  it("keep a rename made a moment before the app quits", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "x");
+    await h.engine.sync();
+    // Renamed in place, with a new text: only the event tells it was a rename.
+    await h.vault.rename(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await h.vault.write(`${GENERAL}/Two.md`, "x, and a line nothing else holds\n\nAnd another\n");
+    h.engine.noteRenamed(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await settle();
+    // Killed before the burst's save: nothing written from now on lands.
+    expect(() => h.kill()).toThrow();
+    h.engine.stop();
+    await settle();
+
+    h.restart();
+    const result = await h.engine.sync();
+
+    expect(result.pushed.map((change) => change.kind).sort()).toEqual(["merged", "renamed"]);
+    expect(result.ask).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(0);
   });
 
   it("waiting to be saved are saved as the plugin stops", async () => {
@@ -361,15 +387,19 @@ describe("the vault's events", () => {
     await h.engine.sync();
     // Renamed in place, with a new text: only the event tells it was a rename.
     await h.vault.rename(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
-    await h.vault.write(`${GENERAL}/Two.md`, "x, and more\n");
     h.engine.noteRenamed(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await settle();
+    // The second of the burst waits for the next second's save.
+    await h.vault.rename(`${GENERAL}/Two.md`, `${GENERAL}/Three.md`);
+    await h.vault.write(`${GENERAL}/Three.md`, "x, and more\n");
+    h.engine.noteRenamed(`${GENERAL}/Two.md`, `${GENERAL}/Three.md`);
     await settle();
 
     h.restart();
     await settle();
 
     expect((await h.engine.localChanges()).changes).toEqual([
-      expect.objectContaining({ kinds: ["changed", "renamed"] }),
+      expect.objectContaining({ path: `${GENERAL}/Three.md`, kinds: ["changed", "renamed"] }),
     ]);
   });
 });
