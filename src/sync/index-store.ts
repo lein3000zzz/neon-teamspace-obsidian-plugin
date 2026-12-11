@@ -87,6 +87,11 @@ export interface BaseStore {
   put(pageId: string, revision: string, markdown: string): Promise<void>;
   /** Deletes the page's bases but the one at `keep`, or all of them when it is null. */
   prune(pageId: string, keep: string | null): Promise<void>;
+  /**
+   * The revisions of the page's bases kept: one, but for a sync cut short, whose newer bases
+   * outlive it until a save names them.
+   */
+  revisions(pageId: string): Promise<string[]>;
 }
 
 /** Base texts in memory, for the tests. */
@@ -112,6 +117,15 @@ export class MemoryBases implements BaseStore {
       if (key.startsWith(`${pageId} `) && key !== kept) this.texts.delete(key);
     }
     return Promise.resolve();
+  }
+
+  revisions(pageId: string): Promise<string[]> {
+    const prefix = `${pageId} `;
+    return Promise.resolve(
+      [...this.texts.keys()]
+        .filter((key) => key.startsWith(prefix))
+        .map((key) => key.slice(prefix.length)),
+    );
   }
 }
 

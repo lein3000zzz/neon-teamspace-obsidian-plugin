@@ -28,7 +28,9 @@ describe.each(["memory", "indexeddb"] as const)("base texts in %s", (kind) => {
     expect(await store.get("a", "r1")).toBe("one");
     expect(await store.get("a", "r3")).toBeNull();
 
+    expect((await store.revisions("a")).sort()).toEqual(["r1", "r2"]);
     await store.prune("a", "r2");
+    expect(await store.revisions("a")).toEqual(["r2"]);
     expect(await store.get("a", "r1")).toBeNull();
     expect(await store.get("a", "r2")).toBe("two");
     expect(await store.get("b", "r1")).toBe("other");

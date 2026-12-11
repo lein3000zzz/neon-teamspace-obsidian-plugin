@@ -82,6 +82,15 @@ export class IndexedDbBases implements BaseStore {
     await finished(transaction);
   }
 
+  async revisions(pageId: string): Promise<string[]> {
+    const db = await this.db();
+    const store = db.transaction(STORE, "readonly").objectStore(STORE);
+    const keys = await done(store.getAllKeys(this.ranges.bound([pageId], [pageId, []])));
+    return keys.flatMap((key) =>
+      Array.isArray(key) && typeof key[1] === "string" ? [key[1]] : [],
+    );
+  }
+
   /** Closes the database, as the plugin unloads. */
   close(): void {
     this.closed = true;

@@ -956,6 +956,17 @@ export class Run {
       this.ctx.index.putPage({ ...record, stamp });
       return { kind: "clean", text };
     }
+    // A sync cut short after it wrote the note, before it saved the index: the note is as a
+    // newer base it kept, which is the note's base from now on, and not a change to send.
+    for (const revision of await this.ctx.bases.revisions(record.id)) {
+      if (revision === record.revision) continue;
+      const newer = await this.ctx.bases.get(record.id, revision);
+      if (newer === null) continue;
+      if (!sameAsBase(pushNote(this.codec, text, newer, record.path, record.id), newer)) continue;
+      this.ctx.index.putPage({ ...record, revision, contentSeq: null, stamp });
+      this.prune(record.id, revision);
+      return { kind: "clean", text };
+    }
     return { kind: "dirty", text };
   }
 
