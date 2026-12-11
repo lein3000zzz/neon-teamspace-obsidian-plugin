@@ -72,6 +72,11 @@ export type LocalEvent =
       many?: boolean;
       /** Deleted with its folder: it asks first, however few the folder held. */
       folder?: boolean;
+      /**
+       * The note of a create sent without an answer, which has no page yet: the page the create
+       * made, if it made one, goes to the trash.
+       */
+      create?: boolean;
     };
 
 /**

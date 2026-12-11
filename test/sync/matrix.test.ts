@@ -40,6 +40,11 @@ interface World {
   doomed: Set<string>;
   /** The texts of notes the person deleted. */
   deleted: string[];
+  /**
+   * The names of notes the person deleted before they synced: a create sent for one without an
+   * answer may have made its page, which goes to the trash with it.
+   */
+  deletedNew: Set<string>;
   /** Pages Neon renamed or moved since the last sync. */
   placed: Set<string>;
   /**
@@ -137,6 +142,7 @@ function remove(world: World, path: string): void {
   world.pages.delete(path);
   if (id !== undefined)
     for (const doomed of [id, ...descendants(world, id)]) world.doomed.add(doomed);
+  else world.deletedNew.add(path.slice(path.lastIndexOf("/") + 1, -3));
 }
 
 async function rename(world: World, from: string, to: string, event = true): Promise<void> {
@@ -258,6 +264,7 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
     written: [],
     doomed: new Set(),
     deleted: [],
+    deletedNew: new Set(),
     placed: new Set(),
     pages: new Map(),
     edited: new Set(),
@@ -406,7 +413,12 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   }
   // Nothing went to the trash that nobody deleted or trashed.
   for (const page of h.neon.pages.values()) {
-    if (page.trashed) expect(world.doomed.has(page.id), `seed ${seed_}: ${page.title}`).toBe(true);
+    if (!page.trashed) continue;
+    // A page a lost create made, of a note deleted since: teammates may have added to it.
+    const deletedNew =
+      world.deletedNew.has(page.title) &&
+      world.deleted.some((text) => h.neon.textOf(page.id).startsWith(text.split("\n")[0]!));
+    expect(world.doomed.has(page.id) || deletedNew, `seed ${seed_}: ${page.title}`).toBe(true);
   }
 }
 

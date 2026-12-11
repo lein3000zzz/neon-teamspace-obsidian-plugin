@@ -216,6 +216,8 @@ export class Run {
   private readonly unsure = new Set<string>();
   /** The folders of the workspaces this sync syncs for the first time. */
   private readonly firstTime = new Set<string>();
+  /** The notes of creates sent without an answer that the person deleted, their grace passed. */
+  private readonly createDeletes = new Set<string>();
   /** Synced pages whose notes were deleted, their grace passed or not, and where from. */
   private readonly gone = new Set<string>();
   private readonly deletedFrom = new Map<string, string>();
@@ -633,6 +635,7 @@ export class Run {
       else if (event.confirmed && this.inScope(event.path) && this.pushes) {
         const id = deleteOf(event);
         if (id !== null) confirmed.add(id);
+        else if (event.create === true) this.createDeletes.add(event.path);
       }
     }
 
@@ -1834,16 +1837,8 @@ export class Run {
     const paths = [...this.unknown]
       .filter((path) => within(path, base) && this.inScope(path))
       .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
-    // A create sent before whose note is gone is not sent again: the page it made, if any, is
-    // pulled as Neon's.
-    state.inflight = state.inflight.filter(
-      (entry) =>
-        entry.kind !== "create" ||
-        entry.workspaceId !== workspace.id ||
-        !this.inScope(entry.path) ||
-        paths.includes(entry.path),
-    );
-    // Those sent before and still not answered wait for the next sync, which sends them again.
+    // Creates sent before and still not answered, their notes here or gone, wait for the next
+    // sync, which settles them first.
     const waiting = new Set(
       state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
     );
@@ -2022,51 +2017,31 @@ export class Run {
    * the listing instead, by title and place.
    */
   private async settleCreates(workspace: WorkspaceRecord): Promise<void> {
-    const { state, index, vault } = this.ctx;
+    const { state, vault } = this.ctx;
     const requests = state.inflight.filter(
       (entry): entry is CreateRequest =>
         entry.kind === "create" && entry.workspaceId === workspace.id,
     );
     for (const request of requests) {
       // Followed first, wherever this sync syncs: a note moved into it is still the request's.
-      if (!this.unknown.has(request.path) && !(await vault.exists(request.path)))
-        await this.findMoved(request);
-      if (!this.inScope(request.path) || !this.unknown.has(request.path)) continue;
-      let remote: RemotePage | null;
+      if (!this.unknown.has(request.path) && !(await vault.exists(request.path))) {
+        // Deleted moments ago: it waits for its delete's grace.
+        const deleting = state.events.some(
+          (event) =>
+            event.kind === "delete" && event.create === true && event.path === request.path,
+        );
+        if (deleting) continue;
+        if (!this.createDeletes.has(request.path)) await this.findMoved(request);
+      }
+      if (!this.inScope(request.path)) continue;
+      const here = this.unknown.has(request.path);
       try {
-        if (this.ctx.now() - request.at > KEY_LIFETIME) {
-          // The one listed with its title and place that holds what it sent; an empty page is
-          // any empty page, which none is taken for.
-          const parent = placeParent(request.place);
-          const holding: RemotePage[] = [];
-          if (request.markdown.trim() !== "") {
-            for (const page of Object.values(workspace.pages)) {
-              if (page.title !== request.title || page.parent !== parent || page.trashed) continue;
-              if (index.page(page.id) !== null) continue;
-              const read = await this.markdown(page.id).catch(() => null);
-              if (read !== null && sameAsBase(request.markdown, read.markdown)) holding.push(page);
-            }
-          }
-          remote = holding.length === 1 ? holding[0]! : null;
-          // None: the page was never made, or is another's, and the note is made anew.
-          if (remote === null) state.inflight = state.inflight.filter((entry) => entry !== request);
-        } else {
-          const made = await this.sendCreate(request);
-          const listed = workspace.pages[made.id];
-          remote = {
-            id: made.id,
-            kind: made.kind,
-            parent: listed?.parent ?? placeParent(request.place),
-            space: listed?.space ?? placeParent(request.place),
-            position: made.position ?? "",
-            title: made.title,
-            access: made.access,
-            // Not listed, its content is taken as changed since: no base is guessed.
-            contentSeq: listed?.contentSeq ?? -1,
-            trashed: false,
-          };
-        }
-        if (remote !== null) await this.bindCreate(workspace, request, remote);
+        const remote = await this.madeBy(workspace, request);
+        if (remote === null) continue;
+        if (here) await this.bindCreate(workspace, request, remote);
+        else if (this.createDeletes.has(request.path))
+          await this.trashMade(workspace, request, remote);
+        else await this.orphan(workspace, request, remote);
       } catch (error) {
         this.error(`Could not make a page of ${request.path}: ${messageOf(error)}`, {
           path: request.path,
@@ -2077,22 +2052,134 @@ export class Run {
   }
 
   /**
+   * The page a create sent without an answer made: sent again with its key, which Neon answers
+   * as it did the first time, making it now if it never did. A key Neon may have forgotten is
+   * not sent: the page is the one listed with the create's title and place that holds what it
+   * sent, when one alone does; else none was made, the request is forgotten, and null is given.
+   */
+  private async madeBy(
+    workspace: WorkspaceRecord,
+    request: CreateRequest,
+  ): Promise<RemotePage | null> {
+    const { state, index } = this.ctx;
+    if (this.ctx.now() - request.at > KEY_LIFETIME) {
+      const parent = placeParent(request.place);
+      const holding: RemotePage[] = [];
+      // An empty page is any empty page: none is taken for the create's.
+      if (request.markdown.trim() !== "") {
+        for (const page of Object.values(workspace.pages)) {
+          if (page.title !== request.title || page.parent !== parent || page.trashed) continue;
+          if (index.page(page.id) !== null) continue;
+          const read = await this.markdown(page.id).catch(() => null);
+          if (read !== null && sameAsBase(request.markdown, read.markdown)) holding.push(page);
+        }
+      }
+      if (holding.length === 1) return holding[0]!;
+      state.inflight = state.inflight.filter((entry) => entry !== request);
+      return null;
+    }
+    const made = await this.sendCreate(request);
+    const listed = workspace.pages[made.id];
+    return {
+      id: made.id,
+      kind: made.kind,
+      parent: listed?.parent ?? placeParent(request.place),
+      space: listed?.space ?? placeParent(request.place),
+      position: made.position ?? "",
+      title: made.title,
+      access: made.access,
+      // Not listed, its content is taken as changed since: no base is guessed.
+      contentSeq: listed?.contentSeq ?? -1,
+      trashed: false,
+    };
+  }
+
+  /** The page of a create whose note the person deleted goes to the trash, as the note's would. */
+  private async trashMade(
+    workspace: WorkspaceRecord,
+    request: CreateRequest,
+    remote: RemotePage,
+  ): Promise<void> {
+    const { api, state } = this.ctx;
+    try {
+      await this.retry(() => api.trashPage(remote.id));
+    } catch (error) {
+      if (!(error instanceof NeonApiError) || (error.status !== 403 && error.status !== 404))
+        throw error;
+    }
+    state.inflight = state.inflight.filter((entry) => entry !== request);
+    workspace.pages[remote.id] = { ...(workspace.pages[remote.id] ?? remote), trashed: true };
+    this.result.pushed.push({ pageId: remote.id, path: request.path, kind: "trashed" });
+  }
+
+  /**
+   * The page of a create whose note is gone, with no delete Obsidian saw, nor a note that can
+   * only be it: synced as a page whose note is missing, which the person is asked about, as any.
+   */
+  private async orphan(
+    workspace: WorkspaceRecord,
+    request: CreateRequest,
+    remote: RemotePage,
+  ): Promise<void> {
+    const { api, state, index, bases } = this.ctx;
+    const path = request.path;
+    if (index.page(remote.id) !== null || index.pageAt(path) !== null) {
+      state.inflight = state.inflight.filter((entry) => entry !== request);
+      return;
+    }
+    const page = await this.retry(() => api.pageMarkdown(remote.id));
+    this.read.set(remote.id, page);
+    workspace.pages[remote.id] = workspace.pages[remote.id] ?? remote;
+    const note = pullNote(this.codec, page.markdown, null, path, remote.id);
+    index.putPage({
+      ...this.newRecord(remote.id, workspace.id, remote, path, page, await sha256(note)),
+      syncedPath: request.origin ?? path,
+      parent: placeParent(request.place),
+      title: request.title,
+      contentSeq: null,
+    });
+    await bases.put(remote.id, page.revision, page.markdown);
+    state.inflight = state.inflight.filter((entry) => entry !== request);
+    this.ask({ kind: "missing", pageId: remote.id, path, title: request.title });
+  }
+
+  /**
    * A note whose create waits for its answer, moved while Obsidian was closed: found by what
-   * it holds, when one note alone holds it, and followed.
+   * it holds, or, edited since, by reading as it, when one note alone does; an empty one by
+   * being the one empty new note in its folder. One of several that could be it waits.
    */
   private async findMoved(request: CreateRequest): Promise<void> {
-    if (request.markdown.trim() === "") return;
+    const { state, vault } = this.ctx;
     const claimed = new Set(
-      this.ctx.state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
+      state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
     );
-    const found: string[] = [];
-    for (const path of this.unknown) {
-      if (claimed.has(path)) continue;
-      const text = await this.ctx.vault.read(path);
-      if (text !== null && pushNote(this.codec, text, null, path, "") === request.markdown)
-        found.push(path);
+    const free = [...this.unknown].filter(
+      (path) => !claimed.has(path) && !state.unmatched.includes(path),
+    );
+    const texts = new Map<string, string>();
+    for (const path of free) {
+      const text = await vault.read(path);
+      if (text !== null) texts.set(path, text);
     }
-    if (found.length !== 1) return;
+    let found: string[];
+    if (request.markdown.trim() === "") {
+      found = free.filter(
+        (path) => parentOf(path) === parentOf(request.path) && texts.get(path)?.trim() === "",
+      );
+    } else {
+      found = free.filter(
+        (path) =>
+          texts.has(path) &&
+          pushNote(this.codec, texts.get(path)!, null, path, "") === request.markdown,
+      );
+      if (found.length === 0)
+        found = free.filter((path) => texts.has(path) && alike(request.markdown, texts.get(path)!));
+    }
+    if (found.length !== 1) {
+      // Each could be the note: none is made a page while the question about it is open.
+      for (const path of found) this.unsure.add(path);
+      return;
+    }
     request.origin = request.origin ?? request.path;
     request.path = found[0]!;
   }

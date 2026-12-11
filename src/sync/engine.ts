@@ -727,6 +727,24 @@ export class SyncEngine {
         this.forgetPath(pageId);
         this.armDelete(pageId);
       }
+      // A note whose page a create sent without an answer may have made: that page goes too.
+      const creates = state.inflight.filter(
+        (entry) =>
+          entry.kind === "create" &&
+          within(entry.path, path) &&
+          !state.events.some((event) => event.kind === "delete" && event.path === entry.path),
+      );
+      for (const entry of creates) {
+        state.events.push({
+          kind: "delete",
+          path: entry.path,
+          at: now,
+          confirmed: false,
+          create: true,
+          ...(folder ? { folder: true } : {}),
+        });
+        this.armDelete(entry.path);
+      }
       if (folder) {
         for (const event of state.events)
           if (event.kind === "delete" && within(event.path, path) && now - event.at < MASS_WINDOW)
@@ -735,7 +753,7 @@ export class SyncEngine {
       // More than three within a minute, kept across a restart: the sync asks about each first.
       state.recentDeletes = [
         ...(state.recentDeletes ?? []).filter((at) => now - at < MASS_WINDOW),
-        ...deleted.map(() => now),
+        ...[...deleted, ...creates].map(() => now),
       ];
       if (state.recentDeletes.length > MASS_DELETE) {
         for (const event of state.events)
@@ -873,19 +891,20 @@ export class SyncEngine {
     this.eventsWaiting = false;
   }
 
-  /** Confirms the deletes of a page's note once the grace passes. */
-  private armDelete(pageId: string): void {
-    const previous = this.timers.get(pageId);
+  /** Confirms the deletes of a page's note, or of a create's, once the grace passes. */
+  private armDelete(key: string): void {
+    const previous = this.timers.get(key);
     if (previous !== undefined) this.options.timers.clearTimeout(previous);
     const id = this.options.timers.setTimeout(() => {
-      this.timers.delete(pageId);
+      this.timers.delete(key);
       void this.record(() => {
         for (const event of this.state!.events) {
-          if (event.kind === "delete" && event.pageId === pageId) event.confirmed = true;
+          if (event.kind === "delete" && (event.pageId ?? event.path) === key)
+            event.confirmed = true;
         }
       });
     }, this.options.deleteGrace ?? DELETE_GRACE);
-    this.timers.set(pageId, id);
+    this.timers.set(key, id);
   }
 
   /** Cancels the deletes not yet confirmed that `match` picks; whether there was one. */

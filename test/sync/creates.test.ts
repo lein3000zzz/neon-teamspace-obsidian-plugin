@@ -6,6 +6,7 @@
 import { describe, expect, it } from "vitest";
 
 import { NeonApiError } from "../../src/api/errors";
+import { DELETE_GRACE } from "../../src/sync/engine";
 import { harness, settle, type Harness } from "../fixtures/sync";
 
 const GENERAL = "Neon/Acme/General";
@@ -227,6 +228,78 @@ describe("a create that never reached Neon, its key maybe forgotten", () => {
       expect(texts.some((text) => text?.includes("Teammate's meeting notes"))).toBe(true);
     });
   }
+});
+
+describe("a create whose note went before its answer came", () => {
+  it("follows the note renamed and edited while Obsidian was closed", async () => {
+    const h = await lostCreate();
+    h.restart();
+    await h.vault.rename(`${GENERAL}/New.md`, `${GENERAL}/Renamed.md`);
+    await h.vault.write(`${GENERAL}/Renamed.md`, "Fresh\n\nAdded later\n");
+
+    await h.engine.sync();
+    const again = await h.engine.sync();
+
+    const live = [...h.neon.pages.values()].filter((page) => !page.trashed);
+    expect(live.map((page) => page.title).sort()).toEqual(["Existing", "Renamed"]);
+    expect(h.neon.textOf(titled(h, "Renamed")[0]!.id)).toBe("Fresh\n\nAdded later");
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Existing.md`, `${GENERAL}/Renamed.md`]);
+    expect(again.pulled).toEqual([]);
+  });
+
+  it("follows an empty note renamed while Obsidian was closed", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/Untitled.md`, "");
+    for (let i = 0; i < 5; i += 1) h.neon.fault("createPage", { kind: "lose" });
+    await h.engine.sync();
+    h.restart();
+    await h.vault.rename(`${GENERAL}/Untitled.md`, `${GENERAL}/Ideas.md`);
+
+    await h.engine.sync();
+    await h.engine.sync();
+
+    const live = [...h.neon.pages.values()].filter((page) => !page.trashed);
+    expect(live.map((page) => page.title).sort()).toEqual(["Existing", "Ideas"]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Existing.md`, `${GENERAL}/Ideas.md`]);
+  });
+
+  it("trashes the page it made when the note was deleted, as a synced note's", async () => {
+    const h = await lostCreate();
+    h.engine.own.clear();
+    h.vault.remove(`${GENERAL}/New.md`);
+    h.engine.noteDeleted(`${GENERAL}/New.md`);
+    await settle();
+    // Within the grace, the sync waits.
+    await h.engine.sync();
+    expect(titled(h, "New")).toHaveLength(1);
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync();
+    const again = await h.engine.sync();
+
+    expect(titled(h, "New")).toEqual([]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Existing.md`]);
+    expect(again.pulled).toEqual([]);
+  });
+
+  it("asks about the page it made when the note is gone, and no note can only be it", async () => {
+    const h = await lostCreate();
+    h.restart();
+    h.vault.remove(`${GENERAL}/New.md`);
+
+    const result = await h.engine.sync();
+    const again = await h.engine.sync();
+
+    expect(result.ask).toEqual([
+      expect.objectContaining({ kind: "missing", path: `${GENERAL}/New.md` }),
+    ]);
+    expect(titled(h, "New")).toHaveLength(1);
+    expect(again.pulled).toEqual([]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Existing.md`]);
+  });
 });
 
 describe("a create whose page Neon moved before its answer came", () => {
