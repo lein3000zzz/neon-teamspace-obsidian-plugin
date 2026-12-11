@@ -260,6 +260,12 @@ export class SyncEngine {
     return settings.syncs && this.options.api() === null && settings.signIn !== "token";
   }
 
+  /** The workspaces this device synced, with their names as it last listed them. */
+  async knownWorkspaces(): Promise<Array<{ id: string; name: string }>> {
+    await this.load();
+    return this.state!.workspaces.map((workspace) => ({ id: workspace.id, name: workspace.name }));
+  }
+
   /** The ask list as it stands. */
   async askList(): Promise<AskItem[]> {
     await this.load();

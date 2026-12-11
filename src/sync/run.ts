@@ -423,8 +423,9 @@ export class Run {
     const chosen = settings.workspaces.flatMap((id) => {
       const summary = summaries.find((entry) => entry.id === id);
       if (summary === undefined) {
+        const name = state.workspaces.find((workspace) => workspace.id === id)?.name ?? id;
         this.error(
-          "The connection no longer reaches one of the chosen workspaces. Change access in the settings, or choose again.",
+          `Neon no longer lets this connection reach ${name}. Give it access again with Change access, or turn it off in Settings → Neon Teamspace.`,
         );
         return [];
       }

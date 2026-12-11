@@ -1,7 +1,7 @@
 import { Platform, PluginSettingTab, Setting, type App } from "obsidian";
 
 import type NeonTeamspacePlugin from "./main";
-import { ServerField, checkFolderName, checkFolderPath } from "./settings";
+import { ServerField, checkFolderName, checkFolderPath, workspaceRows } from "./settings";
 
 /** The plugin's tab in Obsidian's settings. */
 export class NeonSettingTab extends PluginSettingTab {
@@ -201,17 +201,23 @@ export class NeonSettingTab extends PluginSettingTab {
           cls: "setting-item-description",
         });
       }
-      for (const workspace of workspaces) {
-        new Setting(list).setName(workspace.name).addToggle((toggle) =>
-          toggle
-            .setValue(plugin.store.settings.workspaces.includes(workspace.id))
-            .onChange(async (value) => {
-              const chosen = new Set(plugin.store.settings.workspaces);
-              if (value) chosen.add(workspace.id);
-              else chosen.delete(workspace.id);
-              plugin.store.settings.workspaces = [...chosen];
-              await plugin.saveSettings();
-            }),
+      const known = (await plugin.engine?.knownWorkspaces()) ?? [];
+      for (const row of workspaceRows(workspaces, plugin.store.settings.workspaces, known)) {
+        const setting = new Setting(list).setName(row.name);
+        if (row.outOfReach)
+          setting.setDesc(
+            "Neon no longer lets this connection reach it. Turn it off to stop syncing it.",
+          );
+        setting.addToggle((toggle) =>
+          toggle.setValue(row.chosen).onChange(async (value) => {
+            const chosen = new Set(plugin.store.settings.workspaces);
+            if (value) chosen.add(row.id);
+            else chosen.delete(row.id);
+            plugin.store.settings.workspaces = [...chosen];
+            await plugin.saveSettings();
+            // One out of reach, once off, is gone from the list.
+            if (row.outOfReach && !value) this.display();
+          }),
         );
       }
     } catch (error) {
