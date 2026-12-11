@@ -480,6 +480,31 @@ describe("deletes made in the vault", () => {
     });
   }
 
+  it("trashes a deleted note's page when a sync of that path alone finds another note there", async () => {
+    const h = harness();
+    const parent = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Gamma", "g");
+    const nine = h.neon.addPage(h.workspace, { parent_id: parent }, "Nine", "Nine's text");
+    const other = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Other", "Other's");
+    await h.engine.sync();
+    h.vault.remove(`${GENERAL}/Gamma/Nine.md`);
+    h.engine.noteDeleted(`${GENERAL}/Gamma/Nine.md`);
+    await settle();
+    await h.vault.rename(`${GENERAL}/Other.md`, `${GENERAL}/Gamma/Nine.md`);
+    h.engine.noteRenamed(`${GENERAL}/Other.md`, `${GENERAL}/Gamma/Nine.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync("sync", [`${GENERAL}/Gamma/Nine.md`]);
+    const next = await h.engine.sync();
+
+    expect(h.neon.pages.get(nine)!.trashed).toBe(true);
+    expect(h.neon.pages.get(other)).toEqual(
+      expect.objectContaining({ title: "Nine", parentId: parent }),
+    );
+    expect(next.ask).toEqual([]);
+  });
+
   it("still cancels a delete when the deleted note is renamed back onto its path", async () => {
     const { h, a } = await twoPages();
     const text = h.vault.text(`${GENERAL}/Alpha.md`)!;

@@ -647,7 +647,9 @@ export class Run {
     );
     for (const record of index.pages()) {
       if (present.has(record.path) || !within(record.path, this.root)) continue;
-      if (!this.inScope(record.path)) continue;
+      // A deleted note's record may have stepped aside for a note renamed onto its path: the
+      // path it was deleted from tells whether this sync syncs it.
+      if (!this.inScope(record.path) && !this.inScope(this.deletedFrom.get(record.id))) continue;
       if (confirmed.has(record.id)) this.toTrash.add(record.id);
       else if (waiting.has(record.id)) continue;
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
