@@ -2526,7 +2526,7 @@ export class Run {
       this.result.waiting.push(record.path);
       this.error(
         `${nameOf(record.path)} has a comment, %% or <!--, that is never closed, which hides the rest of the note from Neon. Close it to send the note.`,
-        { path: record.path, pageId: record.id },
+        { path: record.path, pageId: record.id, code: "comment_open" },
       );
       return;
     }
@@ -2542,7 +2542,7 @@ export class Run {
       this.result.waiting.push(record.path);
       this.error(
         `${nameOf(record.path)} waits for its files to upload; the next sync sends it with them. To send its text now, take the links to them out.`,
-        { path: record.path, pageId: record.id },
+        { path: record.path, pageId: record.id, code: "waiting_for_files" },
       );
       return;
     }
