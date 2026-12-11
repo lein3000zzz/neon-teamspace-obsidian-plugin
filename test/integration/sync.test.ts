@@ -28,8 +28,14 @@ const send = globalThis.fetch.bind(globalThis);
 const ADMIN_EMAIL = process.env.NEON_IT_ADMIN_EMAIL ?? "";
 const ADMIN_PASSWORD = process.env.NEON_IT_ADMIN_PASSWORD ?? "";
 
-/** Requests answer through Node's fetch; `drop` loses the answer of the requests it names. */
-function nodeHttp(drop: { next: ((method: string, url: string) => boolean) | null }): Http {
+/**
+ * Requests answer through Node's fetch; `drop` loses the answer of the requests it names, the
+ * next one, or the next `times`.
+ */
+function nodeHttp(drop: {
+  next: ((method: string, url: string) => boolean) | null;
+  times?: number;
+}): Http {
   return async (request) => {
     const response = await send(request.url, {
       method: request.method,
@@ -42,7 +48,11 @@ function nodeHttp(drop: { next: ((method: string, url: string) => boolean) | nul
     });
     const body = await response.arrayBuffer();
     if (drop.next?.(request.method, request.url) === true) {
-      drop.next = null;
+      drop.times = (drop.times ?? 1) - 1;
+      if (drop.times <= 0) {
+        drop.next = null;
+        delete drop.times;
+      }
       throw new Error("The connection dropped before the answer came.");
     }
     return { status: response.status, headers, body };
@@ -81,7 +91,7 @@ interface Device {
   engine: SyncEngine;
   settings: SyncSettings;
   timers: ManualTimers;
-  drop: { next: ((method: string, url: string) => boolean) | null };
+  drop: { next: ((method: string, url: string) => boolean) | null; times?: number };
   plans: number;
 }
 
@@ -384,6 +394,29 @@ describe.skipIf(SERVER === "")("syncing with a real Neon", () => {
     expect(listing.pages.filter((page) => page.title === "Retro")).toHaveLength(1);
     await b.engine.sync();
     expect(b.vault.text(general("Retro.md"))).toBe("What went well.\n");
+  });
+
+  it("makes one page of a note edited after a sync lost every answer to its create", async () => {
+    await a.vault.write(general("Lost.md"), "The first line.\n");
+    a.drop.next = (method, url) =>
+      method === "POST" && url.endsWith(`/workspaces/${workspace}/pages`);
+    a.drop.times = 5;
+
+    const lost = await a.engine.sync();
+    expect(lost.errors).toEqual([expect.objectContaining({ code: "unreachable" })]);
+    await a.vault.write(general("Lost.md"), "The first line.\n\nThe second line.\n");
+    await a.engine.sync();
+    const again = await a.engine.sync();
+
+    expect(again.errors).toEqual([]);
+    const pages = (await mate.workspacePages(workspace)).pages.filter(
+      (page) => page.title === "Lost" && (page.trashed_at ?? null) === null,
+    );
+    expect(pages).toHaveLength(1);
+    expect(await text(pages[0]!.id)).toBe("The first line.\n\nThe second line.\n");
+    expect(a.vault.notes().filter((path) => path.includes("Lost"))).toEqual([general("Lost.md")]);
+    await b.engine.sync();
+    expect(b.vault.text(general("Lost.md"))).toBe("The first line.\n\nThe second line.\n");
   });
 
   it("keeps a note's version as a copy when its base is not the page's, and takes Neon's", async () => {

@@ -58,8 +58,11 @@ interface FakeFile {
 
 type Method = keyof SyncApi;
 
-/** A fault for the next call of a method. */
-export type Fault = { kind: "error"; error: NeonApiError } | { kind: "lose" };
+/**
+ * A fault for the next call of a method: a refusal, or a lost answer, where the request is made
+ * and no answer comes, or one with `status`, as a proxy that gave up after the work was done.
+ */
+export type Fault = { kind: "error"; error: NeonApiError } | { kind: "lose"; status?: number };
 
 function hash(text: string): string {
   let h = 5381;
@@ -125,8 +128,18 @@ export class FakeNeon implements SyncApi {
     const fault = this.faults.get(method)?.shift();
     if (fault?.kind === "error") throw fault.error;
     const answer = await work();
-    if (fault?.kind === "lose") throw new NeonApiError(0, "unreachable", "Neon did not answer.");
+    if (fault?.kind === "lose") {
+      const status = fault.status ?? 0;
+      throw status === 0
+        ? new NeonApiError(0, "unreachable", "Neon did not answer.")
+        : new NeonApiError(status, `http_${status}`, `Neon answered ${status}.`);
+    }
     return answer;
+  }
+
+  /** Takes back every fault not yet used. */
+  clearFaults(): void {
+    this.faults.clear();
   }
 
   /** Answers a request with a key as its first answer, made once. */
