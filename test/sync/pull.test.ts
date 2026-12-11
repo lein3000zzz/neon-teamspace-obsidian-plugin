@@ -82,6 +82,31 @@ describe("the first sync", () => {
     expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md", "Neon/Other/Team/There.md"]);
   });
 
+  for (const how of ["left out", "pushed past"] as const) {
+    it(`writes nothing in the folder of a workspace chosen later it ${how}`, async () => {
+      const h = harness();
+      h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+      await h.engine.sync();
+      const other = h.neon.addWorkspace("Other");
+      h.neon.addPage(other, { teamspace_id: h.neon.addTeamspace(other, "Team") }, "There", "x");
+      h.settings.workspaces.push(other);
+      await h.vault.write("Neon/Other/Team/Old/Mine.md", "Mine\n");
+      h.answer.yes = false;
+
+      await h.engine.sync(how === "left out" ? "sync" : "push");
+
+      expect(h.vault.notes()).toEqual([
+        "Neon/Acme/General/Roadmap.md",
+        "Neon/Other/Team/Old/Mine.md",
+      ]);
+      h.answer.yes = true;
+      const accepted = await h.engine.sync();
+      expect(accepted.ask).toEqual([
+        expect.objectContaining({ kind: "unmatched", path: "Neon/Other/Team/Old/Mine.md" }),
+      ]);
+    });
+  }
+
   it("takes in a workspace chosen later as a first sync does, sending nothing to it", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");

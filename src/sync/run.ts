@@ -229,6 +229,8 @@ export class Run {
    * apart: none becomes a page while the question about the missing notes is open.
    */
   private readonly unsure = new Set<string>();
+  /** The folders of the workspaces this sync syncs. */
+  private readonly syncing = new Set<string>();
   /** The folders of the workspaces this sync syncs for the first time. */
   private readonly firstTime = new Set<string>();
   /** The notes of creates sent without an answer that the person deleted, their grace passed. */
@@ -327,6 +329,9 @@ export class Run {
     // in its folder already is matched with its pages, and nothing is sent to it.
     for (const entry of listed)
       if (entry.previous === null) this.firstTime.add(joinPath(this.root, entry.workspace.folder));
+    // The folders of the workspaces this sync syncs: one left out, or not yet synced in a push,
+    // has nothing written in it.
+    for (const entry of listed) this.syncing.add(joinPath(this.root, entry.workspace.folder));
 
     // The workspaces as this listing has them, for the paths of notes.
     for (const entry of listed) this.putWorkspace(entry.workspace);
@@ -759,8 +764,10 @@ export class Run {
         .map((record) => record.path);
       for (const path of [...this.unknown, ...placed]) {
         if (!this.inScope(path)) continue;
-        // A workspace synced for the first time sends nothing yet: no folder notes either.
+        // A workspace synced for the first time sends nothing yet: no folder notes either; nor
+        // does one this sync leaves out.
         if ([...this.firstTime].some((folder) => within(path, folder))) continue;
+        if (![...this.syncing].some((folder) => within(path, folder))) continue;
         const parts = path.slice(this.root.length + 1).split("/");
         for (let depth = 3; depth < parts.length; depth += 1) {
           const folder = joinPath(this.root, ...parts.slice(0, depth));
