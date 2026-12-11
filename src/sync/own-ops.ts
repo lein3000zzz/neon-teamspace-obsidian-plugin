@@ -9,6 +9,8 @@ interface Expected {
   path: string;
   /** For a rename, where to. */
   to?: string;
+  /** For a folder renamed: kept for the run, as its files' events come in any order with its own. */
+  folder?: boolean;
 }
 
 export class OwnOps {
@@ -16,6 +18,14 @@ export class OwnOps {
 
   rename(from: string, to: string): void {
     this.expected.push({ kind: "rename", path: from, to });
+  }
+
+  /**
+   * A folder the sync renames: its own event and each of its files', which come before it or
+   * after it, until the run ends.
+   */
+  renameFolder(from: string, to: string): void {
+    this.expected.push({ kind: "rename", path: from, to, folder: true });
   }
 
   delete(path: string): void {
@@ -35,13 +45,21 @@ export class OwnOps {
       (entry) =>
         entry.kind === "rename" &&
         entry.to !== undefined &&
-        (entry.path === from ||
-          (from.startsWith(`${entry.path}/`) &&
-            to === `${entry.to}${from.slice(entry.path.length)}`)),
+        (entry.folder === true
+          ? within(from, entry.path) && to === `${entry.to}${from.slice(entry.path.length)}`
+          : entry.path === from ||
+            (from.startsWith(`${entry.path}/`) &&
+              to === `${entry.to}${from.slice(entry.path.length)}`)),
     );
     if (index < 0) return false;
-    if (this.expected[index]!.path === from) this.expected.splice(index, 1);
+    const entry = this.expected[index]!;
+    if (entry.folder !== true && entry.path === from) this.expected.splice(index, 1);
     return true;
+  }
+
+  /** Forgets the folders renamed, as a run ends: what comes after is the person's. */
+  endRun(): void {
+    this.expected = this.expected.filter((entry) => entry.folder !== true);
   }
 
   isDelete(path: string): boolean {

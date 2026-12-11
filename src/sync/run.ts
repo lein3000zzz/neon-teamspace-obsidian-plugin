@@ -1008,7 +1008,7 @@ export class Run {
       moves.push([joinPath(newBase, from), joinPath(newBase, to)]);
     for (const [from, to] of moves) {
       if (!(await this.ctx.vault.exists(from)) || (await this.ctx.vault.exists(to))) continue;
-      this.ctx.own.rename(from, to);
+      this.ctx.own.renameFolder(from, to);
       await this.ctx.vault.rename(from, to);
       this.applyRename(from, to, true);
       for (const record of this.ctx.index.pages()) {

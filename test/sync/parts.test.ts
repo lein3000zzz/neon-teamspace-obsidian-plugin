@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import { fileKind, fileRefs, nameWithExtension } from "../../src/sync/attachments";
 import { OwnOps } from "../../src/sync/own-ops";
+import { harness, settle } from "../fixtures/sync";
 import {
   assignNames,
   fileWithSuffix,
@@ -149,6 +150,49 @@ describe("OwnOps", () => {
     expect(own.isDelete("C.md")).toBe(false);
     expect(own.isCreate("D.md")).toBe(true);
     expect(own.isCreate("E.md")).toBe(false);
+  });
+
+  it("drops a renamed folder's events in any order, until the run ends", () => {
+    const own = new OwnOps();
+    own.renameFolder("A", "B");
+    // The folder's own event first, then its files'.
+    expect(own.isRename("A", "B")).toBe(true);
+    expect(own.isRename("A/x.md", "B/x.md")).toBe(true);
+    expect(own.isRename("A/sub/y.md", "B/sub/y.md")).toBe(true);
+    // Not a rename elsewhere, nor one of the same folder to another name.
+    expect(own.isRename("A/x.md", "C/x.md")).toBe(false);
+    expect(own.isRename("A", "C")).toBe(false);
+    own.endRun();
+    expect(own.isRename("A/z.md", "B/z.md")).toBe(false);
+  });
+
+  it("drops a folder renamed through the sync, its files told of after it", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");
+    await h.engine.sync();
+    h.neon.renameTeamspace(h.teamspace, "Team");
+    // Obsidian tells of the folder first, then of the note in it.
+    const rename = h.vault.rename.bind(h.vault);
+    h.vault.rename = async (from, to) => {
+      await rename(from, to);
+      h.engine.noteRenamed(from, to);
+      if (from === "Neon/Acme/General")
+        h.engine.noteRenamed("Neon/Acme/General/Plan.md", "Neon/Acme/Team/Plan.md");
+    };
+
+    await h.engine.sync();
+    await settle();
+    h.timers.advance(1_000);
+    await settle();
+
+    // Nothing was written down as the person's.
+    const newest = [...h.files.texts.values()]
+      .map((text) => JSON.parse(text) as { seq: number; state: { events: unknown[] } })
+      .sort((a, b) => b.seq - a.seq)[0]!;
+    expect(newest.state.events).toEqual([]);
+    expect(await h.engine.localChanges()).toEqual({ fresh: false, changes: [] });
+    expect(h.vault.notes()).toEqual(["Neon/Acme/Team/Plan.md"]);
+    expect(h.neon.pages.get(id)!.title).toBe("Plan");
   });
 });
 

@@ -247,6 +247,7 @@ export class SyncEngine {
     if (this.running !== null) return this.running;
     const running = this.runSync(mode, scope).finally(() => {
       this.running = null;
+      this.own.endRun();
     });
     this.running = running;
     return running;
