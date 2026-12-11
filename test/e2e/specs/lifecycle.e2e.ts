@@ -1,9 +1,10 @@
 /**
  * What the plugin keeps between runs: its state files in the plugin's folder and its base texts
- * in IndexedDB, through turning the plugin off and on and restarting Obsidian; a sync that is
- * running as the plugin unloads, which must change nothing after; and a note in an editor that
- * has not read it yet, which is not the editor's text: reopened as Obsidian restarts, the editor
- * is empty, and opened in a tab that showed another note, it still holds that note's text.
+ * in IndexedDB, through turning the plugin off and on and restarting Obsidian, and the conflicts
+ * it lists; a sync that is running as the plugin unloads, which must change nothing after; and a
+ * note in an editor that has not read it yet, which is not the editor's text: reopened as
+ * Obsidian restarts, the editor is empty, and opened in a tab that showed another note, it still
+ * holds that note's text.
  */
 
 import assert from "node:assert/strict";
@@ -26,6 +27,7 @@ import {
   startSync,
   sync,
   until,
+  write,
 } from "../support/obsidian";
 import { NeonProxy, route } from "../support/proxy";
 import {
@@ -120,6 +122,16 @@ async function restartWithNoteOpen(path: string, sync: boolean): Promise<SlowOpe
   );
   if (seen === null) throw new Error("The plugin slow-open did not run.");
   return seen;
+}
+
+/** The conflicts the panel lists: each one's kind, note and copy. */
+async function conflictsListed(): Promise<string[]> {
+  return await browser.executeObsidian(({ plugins }) =>
+    (plugins.neonTeamspace.ui?.state.conflicts ?? []).map(
+      (conflict) =>
+        `${conflict.kind} ${conflict.path} ${conflict.kind === "copy" ? (conflict.copy ?? "") : ""}`,
+    ),
+  );
 }
 
 /** The requests sent since the `since`th, that change something in Neon. */
@@ -373,5 +385,30 @@ describe("the plugin's state, kept between runs", function () {
       },
       { shown: before, local: [], errors: [], pushed: [], sent: [], note, page },
     );
+  });
+
+  it("lists the conflicts it kept after restarting Obsidian", async function () {
+    const path = neon.paths.january;
+    const older = await fileText(path);
+    await edit(neon.mate, neon.pages.january, "Month one.", "Month one, planned.");
+    assert.deepEqual((await sync()).errors, []);
+    // The older text comes back, as from a backup: the sync keeps it as a copy.
+    await write(path, older);
+    const outcome = await sync();
+    assert.deepEqual(
+      outcome.conflicts.map((conflict) => [conflict.kind, conflict.path, conflict.reason]),
+      [["copy", path, "stale"]],
+    );
+    const kept = await conflictsListed();
+    assert.equal(kept.length, 1);
+    await browser.reloadObsidian();
+    await pluginLoaded();
+    // The conflicts are read with the time of the last sync.
+    await until(
+      () =>
+        browser.executeObsidian(({ plugins }) => plugins.neonTeamspace.ui?.state.lastSync != null),
+      "The panel did not read the state.",
+    );
+    assert.deepEqual(await conflictsListed(), kept);
   });
 });

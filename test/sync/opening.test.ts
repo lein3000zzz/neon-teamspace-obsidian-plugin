@@ -163,6 +163,33 @@ describe("a vault Obsidian is still opening", () => {
     expect(h.neon.textOf(id)).toBe(`${TEXT}\n\nTyped`);
   });
 
+  it("keeps the conflicts kept, whose copies it looks for once it is ready", async () => {
+    const { h, id } = await synced("Version one");
+    h.neon.edit(id, "Version two");
+    await h.engine.sync();
+    await h.vault.write(NOTES, "Version one\n");
+    await h.engine.sync();
+    expect(await h.engine.conflicts()).toHaveLength(1);
+    // Obsidian starts again: until the vault is ready, it lists no file.
+    let open = (): void => undefined;
+    h.ready.wait = () =>
+      new Promise<void>((done) => {
+        open = done;
+      });
+    const engine = h.restart();
+    const exists = h.vault.exists.bind(h.vault);
+    let listed = false;
+    h.vault.exists = (path) => (listed ? exists(path) : Promise.resolve(false));
+    const conflicts = engine.conflicts();
+    await settle();
+    listed = true;
+    open();
+
+    expect(await conflicts).toHaveLength(1);
+    h.ready.wait = () => Promise.resolve();
+    expect(await h.restart().conflicts()).toHaveLength(1);
+  });
+
   it("is not synced at all when the plugin stops before it is ready", async () => {
     const { h } = await synced();
     let open = (): void => undefined;

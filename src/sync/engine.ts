@@ -541,24 +541,29 @@ export class SyncEngine {
 
   /**
    * The conflicts kept, each with its note's path as it is now. Those whose copy the person
-   * deleted are settled, and go.
+   * deleted are settled, and go. The copies are looked for once the vault is ready: as Obsidian
+   * starts, it lists no file yet, and every copy would seem deleted.
    */
   async conflicts(): Promise<StoredConflict[]> {
     await this.load();
+    await this.vaultReady();
     const state = this.state!;
     const kept: StoredConflict[] = [];
-    for (const conflict of state.conflicts) {
+    const settled = new Set<string>();
+    for (const conflict of [...state.conflicts]) {
       if (
         conflict.kind === "copy" &&
         conflict.copy !== undefined &&
         !(await this.options.vault.exists(conflict.copy))
-      )
+      ) {
+        settled.add(conflict.id);
         continue;
+      }
       kept.push({ ...conflict, path: this.index.page(conflict.pageId)?.path ?? conflict.path });
     }
-    if (kept.length !== state.conflicts.length) {
-      const ids = new Set(kept.map((conflict) => conflict.id));
-      state.conflicts = state.conflicts.filter((conflict) => ids.has(conflict.id));
+    if (settled.size > 0) {
+      // Those alone: a sync may have kept others meanwhile.
+      state.conflicts = state.conflicts.filter((conflict) => !settled.has(conflict.id));
       await this.save();
     }
     return kept;
