@@ -2035,16 +2035,20 @@ export class Run {
       let remote: RemotePage | null;
       try {
         if (this.ctx.now() - request.at > KEY_LIFETIME) {
+          // The one listed with its title and place that holds what it sent; an empty page is
+          // any empty page, which none is taken for.
           const parent = placeParent(request.place);
-          remote =
-            Object.values(workspace.pages).find(
-              (page) =>
-                page.title === request.title &&
-                page.parent === parent &&
-                !page.trashed &&
-                index.page(page.id) === null,
-            ) ?? null;
-          // None: the page was never made, and the note is made anew.
+          const holding: RemotePage[] = [];
+          if (request.markdown.trim() !== "") {
+            for (const page of Object.values(workspace.pages)) {
+              if (page.title !== request.title || page.parent !== parent || page.trashed) continue;
+              if (index.page(page.id) !== null) continue;
+              const read = await this.markdown(page.id).catch(() => null);
+              if (read !== null && sameAsBase(request.markdown, read.markdown)) holding.push(page);
+            }
+          }
+          remote = holding.length === 1 ? holding[0]! : null;
+          // None: the page was never made, or is another's, and the note is made anew.
           if (remote === null) state.inflight = state.inflight.filter((entry) => entry !== request);
         } else {
           const made = await this.sendCreate(request);

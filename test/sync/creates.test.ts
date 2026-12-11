@@ -187,6 +187,48 @@ describe("a create whose answer was lost", () => {
   });
 });
 
+describe("a create that never reached Neon, its key maybe forgotten", () => {
+  /** A note whose create never reached Neon, and, past the key's day, a teammate's page alike. */
+  async function neverMade(edit: boolean): Promise<{ h: Harness; theirs: string }> {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/Untitled.md`, "My private thoughts\n");
+    for (let i = 0; i < 5; i += 1)
+      h.neon.fault("createPage", {
+        kind: "error",
+        error: new NeonApiError(0, "unreachable", "Neon did not answer."),
+      });
+    await h.engine.sync();
+    expect(h.neon.pages.size).toBe(1);
+    h.timers.now += 21 * 60 * 60 * 1000;
+    const theirs = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Untitled",
+      "Teammate's meeting notes",
+    );
+    if (edit) await h.vault.write(`${GENERAL}/Untitled.md`, "My private thoughts\n\nAnd more\n");
+    return { h, theirs };
+  }
+
+  for (const edit of [false, true]) {
+    it(`takes no teammate's page of its title and place for its own${edit ? ", the note edited" : ""}`, async () => {
+      const { h, theirs } = await neverMade(edit);
+
+      await h.engine.sync();
+
+      expect(h.neon.textOf(theirs)).toBe("Teammate's meeting notes");
+      const mine = titled(h, "Untitled").filter((page) => page.id !== theirs);
+      expect(mine).toHaveLength(1);
+      expect(h.neon.textOf(mine[0]!.id)).toContain("My private thoughts");
+      const texts = h.vault.notes().map((path) => h.vault.text(path));
+      expect(texts.some((text) => text?.includes("My private thoughts"))).toBe(true);
+      expect(texts.some((text) => text?.includes("Teammate's meeting notes"))).toBe(true);
+    });
+  }
+});
+
 describe("a create whose page Neon moved before its answer came", () => {
   it("is pulled as Neon's once, and the note it was made from kept as a copy", async () => {
     const h = await lostCreate();
