@@ -76,6 +76,10 @@ export interface SyncSettings {
   maxFileBytes?: number;
   /** Whether a download of unknown size is left out too, as on a phone. */
   strictFileSizes?: boolean;
+  /** How this device signs in, for what to say when Neon refuses it. */
+  signIn?: "oauth" | "token";
+  /** Whether Neon ended this device's OAuth sign-in, which it held. */
+  signedOut?: boolean;
 }
 
 export interface Timers {
@@ -108,6 +112,24 @@ export interface EngineOptions {
 
 /** The ten seconds a live delete waits. */
 export const DELETE_GRACE = 10_000;
+
+const SIGN_IN_ENDED =
+  "Neon ended this device's sign-in. Connect again in Settings → Neon Teamspace.";
+
+/** Why Neon did not tell whom the connection acts as, in words, with what to do. */
+export function whoamiProblem(error: unknown, settings: SyncSettings): string {
+  if (!(error instanceof NeonApiError)) return `Neon refused the sync: ${messageOf(error)}`;
+  if (error.status === 0) {
+    const reason = error.message.replace(/^Neon did not answer: /, "");
+    return `Could not reach ${settings.server} (${reason}). Check the address in Settings → Neon Teamspace, and your network.`;
+  }
+  if (error.status === 401 || error.code === "signed_out") {
+    return settings.signIn === "token"
+      ? "Neon refused the API token: it is unknown, revoked or expired. Paste a new one in Settings → Neon Teamspace."
+      : SIGN_IN_ENDED;
+  }
+  return `Neon refused the sync: ${error.message}`;
+}
 
 /** A sync, or an answer, cut short as the plugin unloaded. */
 export class SyncStopped extends Error {
@@ -216,7 +238,8 @@ export class SyncEngine {
     const settings = this.options.settings();
     if (!settings.syncs)
       return "This device does not sync with Neon. Turn syncing on for it first.";
-    if (this.options.api() === null) return "Connect this device to Neon first.";
+    if (this.options.api() === null)
+      return settings.signedOut === true ? SIGN_IN_ENDED : "Connect this device to Neon first.";
     if (settings.workspaces.length === 0) return "Choose the workspaces to sync first.";
     return null;
   }
@@ -276,15 +299,12 @@ export class SyncEngine {
       return stop(`Choose notes or folders in ${settings.root} to sync.`);
     await this.load();
     let person: string;
-    let dialect: Dialect | null;
+    let dialect: Dialect;
     try {
-      const whoami = await api.whoami();
-      person = whoami.identity.id;
-      dialect = dialectOf(whoami.markdown_dialect);
+      ({ person, dialect } = await this.whoami(api));
     } catch (error) {
-      return stop(`Neon did not answer: ${messageOf(error)}`);
+      return stop(messageOf(error));
     }
-    if (dialect === null) return stop(NEWER_DIALECT);
     this.dialect = dialect;
     let state = this.state!;
     if (
@@ -347,6 +367,26 @@ export class SyncEngine {
     return done;
   }
 
+  /**
+   * Whom the connection acts as, and the markdown its server writes; a sync or a check stops
+   * with the reason, in words, when Neon cannot be reached, ended the sign-in, refused the
+   * token, or does not answer as Neon does.
+   */
+  private async whoami(api: SyncApi): Promise<{ person: string; dialect: Dialect }> {
+    const settings = this.options.settings();
+    let whoami: Awaited<ReturnType<SyncApi["whoami"]>> | null;
+    try {
+      whoami = await api.whoami();
+    } catch (error) {
+      throw new Error(whoamiProblem(error, settings), { cause: error });
+    }
+    if (typeof whoami?.identity?.id !== "string")
+      throw new Error(`${settings.server} does not answer as a Neon Teamspace server.`);
+    const dialect = dialectOf(whoami.markdown_dialect);
+    if (dialect === null) throw new Error(NEWER_DIALECT);
+    return { person: whoami.identity.id, dialect };
+  }
+
   /** A run over copies of the state and the index, to look with: it changes neither. */
   private lookingRun(api: SyncApi, dialect: Dialect, state: SyncState): Run {
     const copy = JSON.parse(JSON.stringify(state)) as SyncState;
@@ -406,11 +446,8 @@ export class SyncEngine {
     if (blocked !== null) throw new Error(blocked);
     await this.load();
     const api = this.options.api()!;
-    const whoami = await api.whoami();
-    const dialect = dialectOf(whoami.markdown_dialect);
-    if (dialect === null) throw new Error(NEWER_DIALECT);
+    const { person, dialect } = await this.whoami(api);
     const settings = this.options.settings();
-    const person = whoami.identity.id;
     const state =
       this.stateFits(this.state!) && this.state!.person === person
         ? this.state!

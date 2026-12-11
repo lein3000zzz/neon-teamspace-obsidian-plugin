@@ -52,6 +52,8 @@ export interface Harness {
   root: { empty: boolean };
   /** The progress the engine told of. */
   progress: SyncProgress[];
+  /** Whether the device holds a connection: without, the engine has no client of Neon. */
+  connected: { yes: boolean };
   /** A new engine over the same vault, state and bases: the plugin started again. */
   restart(): SyncEngine;
   /**
@@ -86,10 +88,11 @@ export function harness(
   const answer = { yes: true };
   const root = { empty: true };
   const progress: SyncProgress[] = [];
+  const connected = { yes: true };
   let refs = 0;
   const make = (): SyncEngine =>
     new SyncEngine({
-      api: (): SyncApi => neon,
+      api: (): SyncApi | null => (connected.yes ? neon : null),
       vault,
       links: new PathLinks(() => [...vault.files.keys()]),
       states: new StateStore(files, options.device ?? "device-1"),
@@ -122,6 +125,7 @@ export function harness(
     answer,
     root,
     progress,
+    connected,
     workspace,
     teamspace,
     restart: () => {

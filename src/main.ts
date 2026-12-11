@@ -280,6 +280,12 @@ export default class NeonTeamspacePlugin extends Plugin {
         // unknown size.
         maxFileBytes: Platform.isMobile ? MOBILE_FILE_LIMIT : DESKTOP_FILE_LIMIT,
         strictFileSizes: Platform.isMobile,
+        signIn: this.store.settings.signIn,
+        // Signed in once, and the tokens gone: Neon refused to refresh them.
+        signedOut:
+          this.store.settings.signIn === "oauth" &&
+          this.store.credentials.oauth?.clientId != null &&
+          this.store.credentials.oauth.tokens === null,
       }),
       lineBreaks: () => {
         const config = this.app.vault as unknown as { getConfig?: (key: string) => unknown };
