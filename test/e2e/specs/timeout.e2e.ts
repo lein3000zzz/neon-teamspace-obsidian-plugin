@@ -45,9 +45,18 @@ describe("a request that never answers", function () {
   it("ends the sync with a clear error once the limit passes", async function () {
     this.timeout(150_000);
     await openPanel();
+    // Until the panel reads the settings connect() just saved, it draws Sync as blocked.
+    const button = panelButton("Sync: pull, then push");
+    await button.waitForEnabled({ timeout: 15_000, timeoutMsg: "Sync stayed disabled." });
     const started = Date.now();
-    await panelButton("Sync: pull, then push").click();
-    await browser.waitUntil(syncing, { timeout: 5_000, timeoutMsg: "The sync did not start." });
+    await button.click();
+    await browser.waitUntil(syncing, { timeout: 5_000 }).catch(async () => {
+      const state = await browser.executeObsidian(({ plugins }) => {
+        const ui = plugins.neonTeamspace.ui?.state;
+        return { blocker: ui?.blocker ?? null, last: ui?.last ?? null };
+      });
+      throw new Error(`The sync did not start: ${JSON.stringify(state)}`);
+    });
     const outcome = await finished(120_000);
     const seconds = (Date.now() - started) / 1000;
     console.log(
