@@ -2412,8 +2412,13 @@ export class Run {
       (entry) => entry.kind !== "upload" || entry.pageId !== record.id || missing.has(entry.path),
     );
     if (missing.size > 0 && !(await this.upload(record, missing))) {
-      // The merge waits for the file, for the next sync, which sends its upload again.
+      // The merge waits for the file, for the next sync, which sends its upload again: sent
+      // without it, the link would go to Neon as text, and come back into the note as such.
       this.result.waiting.push(record.path);
+      this.error(
+        `${nameOf(record.path)} waits for its files to upload; the next sync sends it with them. To send its text now, take the links to them out.`,
+        { path: record.path, pageId: record.id },
+      );
       return;
     }
     const pushed = pushNote(this.codec, text, base, record.path, record.id);

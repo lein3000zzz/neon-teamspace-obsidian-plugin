@@ -412,13 +412,45 @@ describe("an upload answered 504 after Neon stored the file", () => {
     };
 
     const first = await h.engine.sync();
-    expect(first.errors).toHaveLength(1);
+    // The upload's error, and the note's that waits for it.
+    expect(first.errors).toHaveLength(2);
     const second = await h.engine.sync();
 
     expect(second.errors).toEqual([]);
     const files = [...h.neon.files.entries()].filter(([, file]) => file.pageId === id);
     expect(files).toHaveLength(1);
     expect(h.neon.textOf(id)).toContain(files[0]![0]);
+    expect((await h.engine.sync()).pushed).toEqual([]);
+  });
+
+  it("says the note waits for its file while the upload goes unanswered, and keeps its link", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("photo.png", new TextEncoder().encode("png").buffer);
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\nImportant decision\n\n![[photo.png]]\n");
+    const upload = h.neon.uploadFile.bind(h.neon);
+    let failing = true;
+    h.neon.uploadFile = (...args) =>
+      failing ? Promise.reject(new NeonApiError(500, "http_500", "Neon failed.")) : upload(...args);
+
+    for (let n = 0; n < 2; n += 1) {
+      const result = await h.engine.sync();
+      expect(result.errors.map((error) => error.message)).toEqual([
+        "Could not upload photo.png: Neon failed.",
+        "Photos.md waits for its files to upload; the next sync sends it with them. To send its text now, take the links to them out.",
+      ]);
+      expect(h.vault.text(`${GENERAL}/Photos.md`)).toContain("![[photo.png]]");
+    }
+    failing = false;
+    await h.engine.sync();
+
+    const files = [...h.neon.files.entries()].filter(([, file]) => file.pageId === id);
+    expect(files).toHaveLength(1);
+    expect(h.neon.textOf(id)).toBe(`Text\n\nImportant decision\n\n![photo.png](${files[0]![0]})`);
+    expect(h.vault.text(`${GENERAL}/Photos.md`)).toBe(
+      "Text\n\nImportant decision\n\n![[photo.png]]\n",
+    );
     expect((await h.engine.sync()).pushed).toEqual([]);
   });
 
@@ -435,7 +467,8 @@ describe("an upload answered 504 after Neon stored the file", () => {
       });
 
     const first = await h.engine.sync();
-    expect(first.errors).toHaveLength(1);
+    // The upload's error, and the note's that waits for it.
+    expect(first.errors).toHaveLength(2);
     const second = await h.engine.sync();
 
     expect(second.errors).toEqual([]);
