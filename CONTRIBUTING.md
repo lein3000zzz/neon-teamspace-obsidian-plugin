@@ -62,6 +62,7 @@ NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:
 - The specs, in `test/e2e/specs`, each start from their own people and workspace, made over the REST API by `test/e2e/support/neon.ts`. The plugin signs in with a pasted API token, and reaches Neon through a proxy, `test/e2e/support/proxy.ts`, which can hold answers back or never give them.
 - They run on the Obsidian of `minAppVersion` and on the newest, and `mobile.e2e.ts` on Obsidian's mobile emulation. `OBSIDIAN_VERSIONS` and `OBSIDIAN_MOBILE_VERSIONS` choose others, as `app/installer` pairs (an empty `OBSIDIAN_MOBILE_VERSIONS` skips the mobile run), `E2E_SPEC` runs one spec file alone, and `E2E_INSTANCES` sets how many Obsidians run at once, 3 by default.
 - The test vault keeps Obsidian's settings in the main window and deleted files in its own `.trash` folder: a container has neither a second window WebdriverIO follows nor a system trash.
+- `test/e2e/plugins/slow-open` is a plugin installed beside this one, turned off. A spec turns it on for a restart of Obsidian: it holds back the reads of one note, so that the editor Obsidian reopens on it stays empty for a few seconds, as it is for a moment on any start. `test/e2e/run.sh` builds it.
 - Screenshots of the panel, the first sync's question and the settings go to `E2E_SCREENS`, `test/e2e/screens` by default.
 - A test whose name starts with `bug:` shows a defect the plugin still has, and fails until it is fixed.
 

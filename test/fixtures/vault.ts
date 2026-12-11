@@ -6,20 +6,33 @@ import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../../sr
 export class MemoryEditor implements OpenNote {
   /** Each set of changes applied through the editor, as the sync made them. */
   readonly applied: TextChange[][] = [];
+  /** Whether it tells that it has not loaded the note yet, as Obsidian's may as it starts. */
+  loading = false;
+  /** The text it last read from the file or wrote to it. */
+  stored: string;
 
   constructor(
     private readonly vault: MemoryVault,
     readonly path: string,
     public buffer: string,
-  ) {}
-
-  text(): string {
-    return this.buffer;
+    stored = buffer,
+  ) {
+    this.stored = stored;
   }
 
-  apply(changes: readonly TextChange[]): void {
+  text(): string | null {
+    return this.loading ? null : this.buffer;
+  }
+
+  saved(): string | null {
+    return this.loading ? null : this.stored;
+  }
+
+  apply(changes: readonly TextChange[]): boolean {
+    if (this.loading) return false;
     this.applied.push([...changes]);
     this.buffer = applyChanges(this.buffer, changes);
+    return true;
   }
 
   /** The person types: the editor's text changes, the file not yet. */
@@ -30,6 +43,7 @@ export class MemoryEditor implements OpenNote {
   /** The editor saves its text to the file, as Obsidian does a moment after typing. */
   save(): void {
     this.vault.files.set(this.path, this.buffer);
+    this.stored = this.buffer;
   }
 }
 
@@ -180,7 +194,7 @@ export class MemoryVault implements VaultAdapter {
       const editor = this.editors.get(from);
       if (editor !== undefined) {
         this.editors.delete(from);
-        this.editors.set(to, new MemoryEditor(this, to, editor.buffer));
+        this.editors.set(to, new MemoryEditor(this, to, editor.buffer, editor.stored));
       }
       return Promise.resolve();
     }

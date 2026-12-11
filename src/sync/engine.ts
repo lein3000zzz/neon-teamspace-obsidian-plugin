@@ -38,7 +38,7 @@ import {
   type SyncState,
 } from "./state";
 import type { IncomingCheck, LocalChanges } from "./status";
-import type { VaultAdapter } from "./vault";
+import { editorText, type VaultAdapter } from "./vault";
 
 /** The calls a sync makes to Neon: `NeonClient`'s, or a fake's in the tests. */
 export type SyncApi = Pick<
@@ -110,6 +110,12 @@ export interface EngineOptions {
   sleep?: (ms: number) => Promise<void>;
   /** How long a deleted note waits for an undo or a recreate before its page is trashed. */
   deleteGrace?: number;
+  /**
+   * Settles once the vault may be read: its files listed, and each editor shown holding its
+   * note. In Obsidian, once the layout is ready. A sync, a look at the vault and an answer wait
+   * for it; nothing does when it is not given.
+   */
+  vaultReady?: () => Promise<void>;
   /**
    * The mark of the last sync of everything, which every device of the vault shares through
    * its `data.json`: one this device did not leave tells that another synced the vault since.
@@ -263,6 +269,11 @@ export class SyncEngine {
     return this.running !== null;
   }
 
+  /** Waits until the vault may be read, as `vaultReady` tells. */
+  private async vaultReady(): Promise<void> {
+    await this.options.vaultReady?.();
+  }
+
   /** When the last sync of everything ended, or null before the first, as far as loaded. */
   get lastSync(): number | null {
     return this.state?.lastSync ?? null;
@@ -344,6 +355,9 @@ export class SyncEngine {
     };
     const blocked = this.blocker();
     if (blocked !== null) return stop(blocked);
+    // As Obsidian starts, its editors are empty a moment before they show their notes.
+    await this.vaultReady();
+    if (this.stopped) return stop(new SyncStopped().message);
     const api = this.options.api()!;
     // The root folder, or a folder holding it, is everything.
     const scope =
@@ -494,6 +508,7 @@ export class SyncEngine {
    */
   async localChanges(): Promise<LocalChanges> {
     await this.load();
+    await this.vaultReady();
     const state = this.state!;
     if (!this.options.settings().syncs || state.lastSync === null || !this.stateFits(state))
       return { fresh: true, changes: [] };
@@ -566,6 +581,8 @@ export class SyncEngine {
     if (this.stopped) throw new SyncStopped();
     if (this.running !== null) await this.running.catch(() => undefined);
     await this.load();
+    await this.vaultReady();
+    if (this.stopped) throw new SyncStopped();
     const state = this.state!;
     const conflict = state.conflicts.find((entry) => entry.id === id);
     if (conflict?.kind !== "copy" || conflict.reason !== "stale" || conflict.copy === undefined)
@@ -576,7 +593,10 @@ export class SyncEngine {
     const text = await vault.read(conflict.copy);
     if (text === null) throw new Error(`Your version is gone from ${conflict.copy}.`);
     const open = vault.openNote(record.path);
-    const current = open === null ? await vault.read(record.path) : open.text();
+    const typed = open === null ? null : await editorText(vault, record.path, open);
+    if (open !== null && typed === null)
+      throw new Error(`${record.path} is still opening in its editor. Try again once it shows.`);
+    const current = typed ?? (await vault.read(record.path));
     const changed = new Error(`${record.path} changed since. Put your version in by hand.`);
     if (current === null) throw changed;
     // The person's version, over the note as the sync wrote it then: what Neon brought, or the
@@ -588,12 +608,15 @@ export class SyncEngine {
     if (next === null) throw changed;
     // It is the person's text from now on, which a sync sends.
     const stamp = await sha256(next);
+    // Typed in since it was read: nothing is changed.
+    if (open !== null && open.text() !== current) throw changed;
     this.index.putPage({
       ...record,
       previousStamps: record.previousStamps.filter((entry) => !stamp.startsWith(entry)),
     });
-    if (open !== null) open.apply(textChanges(current, next));
-    else if (!(await vault.write(record.path, next, current))) throw changed;
+    if (open !== null) {
+      if (!open.apply(textChanges(current, next))) throw changed;
+    } else if (!(await vault.write(record.path, next, current))) throw changed;
     state.conflicts = state.conflicts.filter((entry) => entry.id !== id);
     this.paths = null;
     await this.save();
@@ -1005,6 +1028,8 @@ export class SyncEngine {
     if (this.stopped) throw new SyncStopped();
     if (this.running !== null) await this.running.catch(() => undefined);
     await this.load();
+    await this.vaultReady();
+    if (this.stopped) throw new SyncStopped();
     const state = this.state!;
     const api = this.options.api();
     const drop = (): void => {

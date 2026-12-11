@@ -83,7 +83,7 @@ import {
 } from "./status";
 import { mergeTexts, textChanges } from "./text-diff";
 import { size } from "./summary";
-import { walk, type VaultAdapter } from "./vault";
+import { editorText, walk, type VaultAdapter } from "./vault";
 
 export interface RunContext {
   api: SyncApi;
@@ -606,15 +606,22 @@ export class Run {
 
   // Taking in the vault.
 
-  /** The note's text: an open editor's, saved or not, or the file's. */
+  /**
+   * The note's text: an open editor's, saved or not, or the file's, as it is too while the
+   * editor has not loaded the note.
+   */
   private async readNote(path: string): Promise<string | null> {
-    const open = this.ctx.vault.openNote(path);
-    return open === null ? this.ctx.vault.read(path) : open.text();
+    const { vault } = this.ctx;
+    const open = vault.openNote(path);
+    const typed = open === null ? null : await editorText(vault, path, open);
+    return typed ?? vault.read(path);
   }
 
   /**
    * Writes a note: through the editor when one has it open, by the changes alone, else into the
-   * file. With `expected`, only over that text; false when the note changed since.
+   * file. With `expected`, only over that text; false when the note changed since. Nothing is
+   * written into a note whose editor has not loaded it yet, through the editor or into the file
+   * under it: false, as for a note that changed, and the next sync writes it.
    */
   private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
     const { vault, own } = this.ctx;
@@ -622,10 +629,11 @@ export class Run {
     if (open !== null) {
       // Only where no note is: a note open in an editor is one.
       if (expected === null) return false;
-      const current = open.text();
+      const current = await editorText(vault, path, open);
+      // Not loaded yet, or changed since: the changes are worked out on the text it has now.
+      if (current === null || open.text() !== current) return false;
       if (expected !== undefined && current !== expected) return false;
-      open.apply(textChanges(current, text));
-      return true;
+      return open.apply(textChanges(current, text));
     }
     const exists = await vault.exists(path);
     if (!exists) own.create(path);

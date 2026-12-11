@@ -278,6 +278,9 @@ export class TAbstractFile {
 }
 
 export class TFile extends TAbstractFile {
+  /** Its size, as the vault keeps it up to date. */
+  readonly stat = { size: 0, mtime: 0, ctime: 0 };
+
   get extension(): string {
     const dot = this.path.lastIndexOf(".");
     return dot < 0 ? "" : this.path.slice(dot + 1);
@@ -288,7 +291,64 @@ export class TFolder extends TAbstractFile {
   readonly children: TAbstractFile[] = [];
 }
 
-export class MarkdownView {}
+/** A line and a column in an editor's text. */
+interface Position {
+  line: number;
+  ch: number;
+}
+
+/** An editor's text, and the calls the vault adapter makes to read and change it. */
+export class FakeEditor {
+  /** Each transaction made through it. */
+  readonly transactions: Array<Array<{ from: Position; to: Position; text: string }>> = [];
+
+  constructor(public value = "") {}
+
+  getValue(): string {
+    return this.value;
+  }
+
+  offsetToPos(offset: number): Position {
+    const before = this.value.slice(0, offset).split("\n");
+    return { line: before.length - 1, ch: before[before.length - 1]!.length };
+  }
+
+  posToOffset(position: Position): number {
+    const lines = this.value.split("\n");
+    let offset = 0;
+    for (let line = 0; line < position.line; line += 1) offset += lines[line]!.length + 1;
+    return offset + position.ch;
+  }
+
+  /** Makes the changes, each naming a range of the text as it was before them. */
+  transaction(spec: { changes: Array<{ from: Position; to: Position; text: string }> }): void {
+    this.transactions.push(spec.changes);
+    const ranges = spec.changes
+      .map((change) => ({
+        from: this.posToOffset(change.from),
+        to: this.posToOffset(change.to),
+        text: change.text,
+      }))
+      .sort((a, b) => b.from - a.from);
+    for (const range of ranges)
+      this.value = `${this.value.slice(0, range.from)}${range.text}${this.value.slice(range.to)}`;
+  }
+}
+
+/**
+ * A markdown view, as the vault adapter reads a note open in it: its file, the text it loaded
+ * from the file, null until it has, its editor, and whether it shows the note to edit or to read.
+ */
+export class MarkdownView {
+  file: TFile | null = null;
+  data: string | null = null;
+  editor: FakeEditor | undefined = new FakeEditor();
+  mode: "source" | "preview" = "source";
+
+  getMode(): "source" | "preview" {
+    return this.mode;
+  }
+}
 
 export class PluginSettingTab {
   readonly containerEl = new FakeElement("div");

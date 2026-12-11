@@ -1,0 +1,9 @@
+{
+  "id": "neon-e2e-slow-open",
+  "name": "Slow open",
+  "version": "1.0.0",
+  "minAppVersion": "1.8.7",
+  "description": "Holds back the editor's first read of a note as the vault opens, for the end-to-end tests.",
+  "author": "lein3000zzz",
+  "isDesktopOnly": true
+}

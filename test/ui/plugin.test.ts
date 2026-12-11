@@ -17,7 +17,8 @@ const { PANEL_VIEW } = await import("../../src/ui/panel");
 
 type Handler = (...args: unknown[]) => unknown;
 
-function fakeApp() {
+/** The app, its layout ready from the start unless `ready` is false: then once `layoutReady()`. */
+function fakeApp(ready = true) {
   const handlers = new Map<string, Handler[]>();
   const on = (name: string, handler: Handler) => {
     handlers.set(name, [...(handlers.get(name) ?? []), handler]);
@@ -25,8 +26,17 @@ function fakeApp() {
   };
   const local = new Map<string, unknown>();
   const leaf = { view: null };
+  let waiting: Array<() => void> | null = ready ? null : [];
+  const layoutReady = (): void => {
+    const callbacks = waiting ?? [];
+    waiting = null;
+    for (const callback of callbacks) callback();
+  };
   const workspace = {
-    onLayoutReady: (callback: () => void) => callback(),
+    onLayoutReady: (callback: () => void) => {
+      if (waiting === null) callback();
+      else waiting.push(callback);
+    },
     on,
     ensureSideLeaf: vi.fn(() => Promise.resolve(leaf)),
     getActiveFile: vi.fn((): obsidian.TFile | null => null),
@@ -57,7 +67,7 @@ function fakeApp() {
   const emit = (name: string, ...args: unknown[]) => {
     for (const handler of handlers.get(name) ?? []) handler(...args);
   };
-  return { app, workspace, handlers, emit };
+  return { app, workspace, handlers, emit, layoutReady };
 }
 
 /** A context menu, and the items added to it. */
@@ -102,8 +112,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function load() {
-  const fake = fakeApp();
+async function load(ready = true) {
+  const fake = fakeApp(ready);
   const plugin = new NeonTeamspacePlugin(
     fake.app as never,
     {
@@ -147,6 +157,19 @@ describe("the plugin", () => {
     expect(obsidian.requests).toEqual([]);
     expect(timers).toBe(0);
     expect(plugin.ui?.state.running).toBeNull();
+  });
+
+  it("looks at the vault only once Obsidian's layout is ready, when its editors show their notes", async () => {
+    const { plugin, layoutReady } = await load(false);
+    let looked = false;
+    void plugin.engine!.localChanges().then(() => {
+      looked = true;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 10));
+
+    expect(looked).toBe(false);
+    layoutReady();
+    await vi.waitFor(() => expect(looked).toBe(true));
   });
 
   it("opens the panel in the right sidebar from the ribbon, the status bar and a command", async () => {

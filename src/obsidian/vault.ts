@@ -1,4 +1,4 @@
-import { MarkdownView, TFile, TFolder, normalizePath, type App } from "obsidian";
+import { MarkdownView, TFile, TFolder, normalizePath, type App, type Editor } from "obsidian";
 
 import { matchLink, type LinkResolver } from "../sync/links";
 import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../sync/vault";
@@ -141,27 +141,57 @@ export class ObsidianVault implements VaultAdapter {
 
   openNote(path: string): OpenNote | null {
     const normal = normalizePath(path);
+    let loading: OpenNote | null = null;
     for (const leaf of this.app.workspace.getLeavesOfType("markdown")) {
       const view = leaf.view;
       if (!(view instanceof MarkdownView) || view.file?.path !== normal) continue;
-      const editor = view.editor;
-      return {
-        text: () => editor.getValue(),
-        apply: (changes: readonly TextChange[]) => {
-          if (changes.length === 0) return;
-          // One transaction: its changes all name places in the text as it was before them.
-          editor.transaction({
-            changes: changes.map((change) => ({
-              from: editor.offsetToPos(change.from),
-              to: editor.offsetToPos(change.to),
-              text: change.text,
-            })),
-          });
-        },
-      };
+      // A note shown to read is all in its file: Obsidian saves the editor's text before it
+      // shows the note so, and shows the file's text again whenever it changes.
+      if (view.getMode() !== "source") continue;
+      const note = editorNote(view, normal);
+      // An editor that holds the note, before another still loading it.
+      if (note.text() !== null) return note;
+      loading ??= note;
     }
-    return null;
+    return loading;
   }
+}
+
+/**
+ * The note a view shows to edit, through its editor, while the view is on it. The view keeps the
+ * text it last read from the file or wrote to it, and none before it has read it: as Obsidian
+ * reopens its tabs, a view is on its note a moment before it has read it, its editor empty. An
+ * editor empty over a file that is not is taken as one of those too.
+ */
+function editorNote(view: MarkdownView, path: string): OpenNote {
+  /** The text the view last read or wrote, while it is on the note and has read it. */
+  const saved = (): string | null => {
+    const data: unknown = view.data;
+    return view.file?.path === path && typeof data === "string" ? data : null;
+  };
+  const holding = (): Editor | null => {
+    const editor = view.editor as Editor | undefined;
+    if (saved() === null || editor === undefined) return null;
+    return editor.getValue() === "" && (view.file?.stat.size ?? 0) > 0 ? null : editor;
+  };
+  return {
+    text: () => holding()?.getValue() ?? null,
+    saved,
+    apply: (changes: readonly TextChange[]) => {
+      const editor = holding();
+      if (editor === null) return false;
+      if (changes.length === 0) return true;
+      // One transaction: its changes all name places in the text as it was before them.
+      editor.transaction({
+        changes: changes.map((change) => ({
+          from: editor.offsetToPos(change.from),
+          to: editor.offsetToPos(change.to),
+          text: change.text,
+        })),
+      });
+      return true;
+    },
+  };
 }
 
 function parentOf(path: string): string {
