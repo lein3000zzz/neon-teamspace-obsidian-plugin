@@ -54,6 +54,18 @@ describe("the words of the panel and the status bar", () => {
     expect(statusText(state({ running: { mode: "pull", scope: null } }), NOW).text).toBe(
       "Neon: pulling…",
     );
+    expect(
+      statusText(
+        state({
+          running: { mode: "sync", scope: null },
+          progress: { phase: "list", done: 1, total: 2 },
+        }),
+        NOW,
+      ),
+    ).toEqual({
+      text: "Neon: listing Neon's pages 1 of 2…",
+      label: "Syncing: listing Neon's pages 1 of 2…",
+    });
     const synced = state({ lastSync: new Date(2026, 11, 8, 14, 5).getTime() });
     expect(statusText(synced, NOW)).toEqual({
       text: "Neon: synced 14:05",

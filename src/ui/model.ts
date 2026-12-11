@@ -72,8 +72,12 @@ export function attention(state: PanelState): number {
 /** The status bar's text, and the longer label a screen reader and the tooltip give. */
 export function statusText(state: PanelState, now: number): { text: string; label: string } {
   if (state.running !== null) {
-    const doing = progressText(state.running.mode, state.progress);
-    return { text: `Neon: ${doing.toLowerCase()}`, label: doing };
+    const [words, count, tail] = progressParts(state.running.mode, state.progress);
+    // The step alone, as it is written, Neon's name and all: "Neon: listing Neon's pages…".
+    const colon = words.indexOf(": ");
+    const step =
+      colon < 0 ? words.charAt(0).toLowerCase() + words.slice(1) : words.slice(colon + 2);
+    return { text: `Neon: ${step}${count}${tail}`, label: `${words}${count}${tail}` };
   }
   if (state.blocker !== null) return { text: "Neon: not syncing", label: state.blocker };
   const waiting = attention(state);
