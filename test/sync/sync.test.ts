@@ -10,10 +10,15 @@ const record = (id: string, path: string): PageRecord => ({
   workspaceId: "w",
   kind: "page",
   path,
+  syncedPath: path,
   title: path.slice(path.lastIndexOf("/") + 1, -3),
+  parent: "teamspace:t",
+  access: "edit",
   revision: "r",
   contentSeq: null,
   stamp: "r",
+  previousStamps: [],
+  formerPaths: [],
 });
 
 describe("MemoryIndex", () => {
@@ -36,29 +41,44 @@ describe("MemoryIndex", () => {
     expect(index.pageAt("Neon/A.md")?.id).toBe("a");
   });
 
-  it("finds files by URL and by path", () => {
+  it("finds files by URL and by path, a local file uploaded to two pages under both", () => {
     const index = new MemoryIndex();
     const file = {
       url: "/api/v1/files/f",
       pageId: "a",
       path: "Neon/_attachments/f.png",
       sha256: "s",
+      downloaded: true,
     };
     index.putFile(file);
     expect(index.fileAt(file.path)).toEqual(file);
     index.putFile({ ...file, path: "Neon/_attachments/g.png" });
     expect(index.fileAt(file.path)).toBeNull();
-    expect(() =>
-      index.putFile({ ...file, url: "/api/v1/files/other", path: "Neon/_attachments/g.png" }),
-    ).toThrow();
+    index.putFile({
+      ...file,
+      url: "/api/v1/files/other",
+      pageId: "b",
+      path: "Neon/_attachments/g.png",
+    });
+    expect(index.filesAt("Neon/_attachments/g.png").map((entry) => entry.pageId)).toEqual([
+      "a",
+      "b",
+    ]);
     index.removeFile(file.url);
     expect(index.file(file.url)).toBeNull();
+    expect(index.files()).toHaveLength(1);
   });
 
   it("saves to a snapshot and loads from it", () => {
     const index = new MemoryIndex();
     index.putPage(record("a", "Neon/A.md"));
-    index.putFile({ url: "/api/v1/files/f", pageId: "a", path: "Neon/f.png", sha256: "s" });
+    index.putFile({
+      url: "/api/v1/files/f",
+      pageId: "a",
+      path: "Neon/f.png",
+      sha256: "s",
+      downloaded: true,
+    });
     const restored = new MemoryIndex(JSON.parse(JSON.stringify(index.snapshot())) as IndexSnapshot);
     expect(restored.snapshot()).toEqual(index.snapshot());
   });
@@ -72,6 +92,7 @@ describe("IndexLinks", () => {
     pageId: "a",
     path: "Neon/_attachments/diagram.png",
     sha256: "s",
+    downloaded: true,
   });
   const resolver: LinkResolver = {
     resolve: (link) =>

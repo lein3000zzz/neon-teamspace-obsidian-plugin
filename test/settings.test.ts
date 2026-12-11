@@ -10,6 +10,7 @@ import {
   holdsCredentials,
   legacyCredentials,
   loadCredentials,
+  workspaceRows,
   loadDevice,
   loadSettings,
   normaliseServerUrl,
@@ -33,6 +34,7 @@ describe("loadSettings", () => {
       attachmentsFolder: "files",
       connectedFolder: "Team",
       connectedServer: "https://other.example.com",
+      syncMark: "m1",
       unknown: true,
     });
     expect(settings).toEqual({
@@ -45,6 +47,7 @@ describe("loadSettings", () => {
       attachmentsFolder: "files",
       connectedFolder: "Team",
       connectedServer: "https://other.example.com",
+      syncMark: "m1",
     });
   });
 
@@ -166,5 +169,20 @@ describe("folders", () => {
     expect(checkFolderName("..")).toMatch(/dot/);
     expect(checkFolderName(".files")).toMatch(/dot/);
     expect(checkFolderName("a|b")).toMatch(/cannot hold/);
+  });
+});
+
+describe("the settings' list of workspaces", () => {
+  it("lists those reached, then those chosen and out of reach, by the name the sync knew", () => {
+    const rows = workspaceRows(
+      [{ id: "w1", name: "Acme" }],
+      ["w1", "w2", "w3"],
+      [{ id: "w2", name: "Gone" }],
+    );
+    expect(rows).toEqual([
+      { id: "w1", name: "Acme", chosen: true, outOfReach: false },
+      { id: "w2", name: "Gone (out of reach)", chosen: true, outOfReach: true },
+      { id: "w3", name: "w3 (out of reach)", chosen: true, outOfReach: true },
+    ]);
   });
 });

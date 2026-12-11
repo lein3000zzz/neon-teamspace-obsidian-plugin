@@ -29,6 +29,11 @@ export interface NeonSettings {
   connectedFolder: string | null;
   /** The server it was connected for; another server's pages need an empty folder again. */
   connectedServer: string | null;
+  /**
+   * The mark the last sync of everything left, on whichever device: a device whose own last
+   * mark is another knows the vault was synced elsewhere since, and takes it in afresh.
+   */
+  syncMark: string | null;
 }
 
 /**
@@ -60,6 +65,7 @@ export const DEFAULT_SETTINGS: NeonSettings = {
   attachmentsFolder: "_attachments",
   connectedFolder: null,
   connectedServer: null,
+  syncMark: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,6 +163,7 @@ export function loadSettings(data: unknown): NeonSettings {
         : connectedFolder === null
           ? null
           : serverUrl,
+    syncMark: typeof saved.syncMark === "string" ? saved.syncMark : null,
   };
 }
 
@@ -246,4 +253,36 @@ export function checkFolderName(value: string): string | null {
   if (name.startsWith(".")) return "Obsidian hides folders whose name starts with a dot.";
   if (RESERVED.test(name)) return 'A folder name cannot hold \\ : * ? " < > | # ^ [ or ].';
   return null;
+}
+
+/** A workspace in the settings' list: one the connection reaches, or one chosen it no longer does. */
+export interface WorkspaceRow {
+  id: string;
+  name: string;
+  chosen: boolean;
+  /** Chosen, and no longer reached: its toggle only takes it off. */
+  outOfReach: boolean;
+}
+
+/**
+ * The settings' list of workspaces: those the connection reaches, then those chosen that it no
+ * longer does, named as the last sync knew them, so they can be turned off.
+ */
+export function workspaceRows(
+  reached: ReadonlyArray<{ id: string; name: string }>,
+  chosen: readonly string[],
+  known: ReadonlyArray<{ id: string; name: string }>,
+): WorkspaceRow[] {
+  const rows: WorkspaceRow[] = reached.map((workspace) => ({
+    id: workspace.id,
+    name: workspace.name,
+    chosen: chosen.includes(workspace.id),
+    outOfReach: false,
+  }));
+  for (const id of chosen) {
+    if (reached.some((workspace) => workspace.id === id)) continue;
+    const name = known.find((workspace) => workspace.id === id)?.name ?? id;
+    rows.push({ id, name: `${name} (out of reach)`, chosen: true, outOfReach: true });
+  }
+  return rows;
 }

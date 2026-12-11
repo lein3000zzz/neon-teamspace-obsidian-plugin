@@ -1,7 +1,7 @@
-import { Platform, PluginSettingTab, Setting, type App } from "obsidian";
+import { Platform, PluginSettingTab, Setting, debounce, type App } from "obsidian";
 
 import type NeonTeamspacePlugin from "./main";
-import { ServerField, checkFolderName, checkFolderPath } from "./settings";
+import { ServerField, checkFolderName, checkFolderPath, workspaceRows } from "./settings";
 
 /** The plugin's tab in Obsidian's settings. */
 export class NeonSettingTab extends PluginSettingTab {
@@ -14,6 +14,20 @@ export class NeonSettingTab extends PluginSettingTab {
 
   /** Whether the tab is open, to draw it again when the settings change on disk. */
   private shown = false;
+  /** The list of workspaces, drawn again once a token pasted connects the device. */
+  private list: HTMLElement | null = null;
+  /** Draws the list of workspaces again, once the person stops typing a token. */
+  private readonly relist = debounce(
+    () => {
+      const list = this.list;
+      if (list === null || !this.shown) return;
+      list.empty();
+      void this.workspaces(list);
+      void this.plugin.ui?.refresh();
+    },
+    600,
+    true,
+  );
 
   /** Draws the tab again if it is open. */
   refresh(): void {
@@ -169,12 +183,15 @@ export class NeonSettingTab extends PluginSettingTab {
             .setValue(plugin.store.credentials.apiToken)
             .onChange((value) => {
               plugin.setApiToken(value.trim());
+              // The device may be connected now: the workspaces it reaches are listed.
+              this.relist();
             });
         });
     }
 
     new Setting(containerEl).setName("Workspaces").setHeading();
     const list = containerEl.createDiv();
+    this.list = list;
     void this.workspaces(list);
   }
 
@@ -201,17 +218,23 @@ export class NeonSettingTab extends PluginSettingTab {
           cls: "setting-item-description",
         });
       }
-      for (const workspace of workspaces) {
-        new Setting(list).setName(workspace.name).addToggle((toggle) =>
-          toggle
-            .setValue(plugin.store.settings.workspaces.includes(workspace.id))
-            .onChange(async (value) => {
-              const chosen = new Set(plugin.store.settings.workspaces);
-              if (value) chosen.add(workspace.id);
-              else chosen.delete(workspace.id);
-              plugin.store.settings.workspaces = [...chosen];
-              await plugin.saveSettings();
-            }),
+      const known = (await plugin.engine?.knownWorkspaces()) ?? [];
+      for (const row of workspaceRows(workspaces, plugin.store.settings.workspaces, known)) {
+        const setting = new Setting(list).setName(row.name);
+        if (row.outOfReach)
+          setting.setDesc(
+            "Neon no longer lets this connection reach it. Turn it off to stop syncing it.",
+          );
+        setting.addToggle((toggle) =>
+          toggle.setValue(row.chosen).onChange(async (value) => {
+            const chosen = new Set(plugin.store.settings.workspaces);
+            if (value) chosen.add(row.id);
+            else chosen.delete(row.id);
+            plugin.store.settings.workspaces = [...chosen];
+            await plugin.saveSettings();
+            // One out of reach, once off, is gone from the list.
+            if (row.outOfReach && !value) this.display();
+          }),
         );
       }
     } catch (error) {

@@ -20,5 +20,6 @@
     "allowImportingTsExtensions": true,
     "noEmit": true
   },
-  "include": ["test/**/*.ts", "scripts/**/*.ts", "vitest.config.ts", "eslint.config.mts"]
+  "include": ["test/**/*.ts", "scripts/**/*.ts", "vitest.config.ts", "eslint.config.mts"],
+  "exclude": ["test/e2e"]
 }

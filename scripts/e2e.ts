@@ -1,0 +1,97 @@
+/**
+ * Runs the end-to-end tests: the plugin in a real Obsidian, on Linux in a container, against a
+ * throwaway Neon Teamspace. It starts Neon as the integration test does, from the images
+ * NEON_SERVER_IMAGE and NEON_WEB_IMAGE name, under a Compose project of its own, on a free port
+ * of this machine's loopback, with a fresh password, admin and keys; builds the tests' image,
+ * test/e2e/Dockerfile; runs test/e2e/run.sh in it, in Neon's network; then removes the project
+ * and its volumes, however the run ended, printing Neon's logs when it failed.
+ *
+ *   NEON_SERVER_IMAGE=<image> NEON_WEB_IMAGE=<image> bun scripts/e2e.ts
+ *
+ * The Obsidian versions WebdriverIO downloads, and Bun's package cache, are kept in the volume
+ * NEON_E2E_CACHE names, neon-teamspace-obsidian-e2e-cache by default, which this makes when it is
+ * missing and keeps afterwards. Screenshots go to E2E_SCREENS, test/e2e/screens by default.
+ * OBSIDIAN_VERSIONS, OBSIDIAN_MOBILE_VERSIONS, E2E_INSTANCES and E2E_SPEC pass through to
+ * test/e2e/wdio.conf.mts.
+ */
+
+import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { mkdirSync } from "node:fs";
+import { createServer } from "node:net";
+import { join, resolve } from "node:path";
+
+const root = join(import.meta.dirname, "..");
+
+/** A port of 127.0.0.1 free now. */
+function freePort(): Promise<number> {
+  return new Promise((done, fail) => {
+    const server = createServer();
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      const port = typeof address === "object" && address !== null ? address.port : 0;
+      server.close(() => done(port));
+    });
+  });
+}
+
+function run(command: string, args: string[], env: NodeJS.ProcessEnv): number {
+  const result = spawnSync(command, args, { cwd: root, env, stdio: "inherit" });
+  return result.status ?? 1;
+}
+
+async function main(): Promise<number> {
+  const started = Date.now();
+  const port = await freePort();
+  const project = `neon-obsidian-e2e-${randomBytes(4).toString("hex")}`;
+  const cache = process.env.NEON_E2E_CACHE ?? "neon-teamspace-obsidian-e2e-cache";
+  const screens = resolve(process.env.E2E_SCREENS ?? join(root, "test", "e2e", "screens"));
+  mkdirSync(screens, { recursive: true });
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    NEON_SERVER_IMAGE: process.env.NEON_SERVER_IMAGE ?? "neon-teamspace-server:local",
+    NEON_WEB_IMAGE: process.env.NEON_WEB_IMAGE ?? "neon-teamspace-web:local",
+    NEON_PORT: String(port),
+    NEON_ADMIN_EMAIL: "admin@e2e.example",
+    NEON_ADMIN_PASSWORD: randomBytes(16).toString("hex"),
+    NEON_SECRET_KEYS: `e2e:${randomBytes(32).toString("base64")}`,
+    POSTGRES_PASSWORD: randomBytes(16).toString("hex"),
+    NEON_E2E_CACHE: cache,
+    E2E_SCREENS: screens,
+  };
+  const compose = [
+    "compose",
+    "-p",
+    project,
+    "--project-directory",
+    root,
+    "-f",
+    "test/integration/compose.yml",
+    "-f",
+    "test/e2e/compose.yml",
+  ];
+  const known = spawnSync("docker", ["volume", "inspect", cache], { stdio: "ignore" });
+  if (known.status !== 0 && run("docker", ["volume", "create", cache], env) !== 0) return 1;
+  let status = 1;
+  try {
+    status = run("docker", [...compose, "build", "obsidian"], env);
+    if (status !== 0) return status;
+    status = run(
+      "docker",
+      [...compose, "up", "--detach", "--wait", "postgres", "server", "web"],
+      env,
+    );
+    if (status !== 0) return status;
+    status = run("docker", [...compose, "run", "--rm", "--no-deps", "obsidian"], env);
+    return status;
+  } finally {
+    if (status !== 0) run("docker", [...compose, "logs", "--no-color", "--tail=60"], env);
+    run("docker", [...compose, "down", "--volumes", "--remove-orphans"], env);
+    console.log(
+      `e2e: ${status === 0 ? "passed" : "failed"} in ${Math.round((Date.now() - started) / 1000)} s`,
+    );
+  }
+}
+
+process.exit(await main());

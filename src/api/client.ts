@@ -5,7 +5,7 @@
  */
 
 import { NeonApiError, retryAfter } from "./errors";
-import { jsonOf, multipartBody, type Http, type HttpResponse, type Method } from "./http";
+import { TimedOut, jsonOf, multipartBody, type Http, type HttpResponse, type Method } from "./http";
 import type {
   CreatePage,
   Database,
@@ -46,6 +46,8 @@ interface RequestOptions {
   json?: unknown;
   body?: ArrayBuffer;
   contentType?: string;
+  /** For a download, about how many bytes it brings. */
+  expectedBytes?: number | null;
 }
 
 /** A server's base URL without a trailing slash: `https://neon.example.com`. */
@@ -89,14 +91,29 @@ export class NeonClient {
     }
     const url = this.url(path, options.query);
     const attempt = async (): Promise<HttpResponse> => {
-      const token = await this.credentials.accessToken();
+      let token: string | null;
+      try {
+        token = await this.credentials.accessToken();
+      } catch (error) {
+        // A token that could not be renewed for want of an answer: Neon was not reached.
+        if (error instanceof NeonApiError) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new NeonApiError(0, "unreachable", `Neon did not answer: ${reason}`);
+      }
       if (token === null) throw new NeonApiError(401, "signed_out", "Not signed in to Neon.");
-      const request = { url, method, headers: { ...headers, Authorization: `Bearer ${token}` } };
+      const request = {
+        url,
+        method,
+        headers: { ...headers, Authorization: `Bearer ${token}` },
+        ...(options.expectedBytes === undefined ? {} : { expectedBytes: options.expectedBytes }),
+      };
       try {
         return await this.http(body === undefined ? request : { ...request, body });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        throw new NeonApiError(0, "unreachable", `Neon did not answer: ${reason}`);
+        // No answer in time: the request may still be under way, and is not sent again beside it.
+        const code = error instanceof TimedOut ? "timed_out" : "unreachable";
+        throw new NeonApiError(0, code, `Neon did not answer: ${reason}`);
       }
     };
     let response = await attempt();
@@ -284,11 +301,46 @@ export class NeonClient {
     ) as UploadedFile;
   }
 
-  /** A file's bytes, from its URL on the server, `/api/v1/files/<id>`. */
-  async downloadFile(url: string): Promise<ArrayBuffer> {
+  /**
+   * What a file is, from its URL on the server, without reading it: its size in bytes, its
+   * type and the name it was uploaded with, each null when the server does not say.
+   */
+  async fileInfo(
+    url: string,
+  ): Promise<{ size: number | null; contentType: string | null; name: string | null }> {
     if (!url.startsWith("/api/v1/files/")) {
       throw new NeonApiError(400, "invalid_input", "Not a Neon file URL.");
     }
-    return (await this.send("GET", url, {})).body;
+    const { headers } = await this.send("HEAD", url, {});
+    const length = Number(headers["content-length"] ?? Number.NaN);
+    return {
+      size: Number.isFinite(length) && length >= 0 ? length : null,
+      contentType: headers["content-type"] ?? null,
+      name: dispositionName(headers["content-disposition"]),
+    };
   }
+
+  /** A file's bytes, from its URL on the server, `/api/v1/files/<id>`. */
+  async downloadFile(url: string, size: number | null = null): Promise<ArrayBuffer> {
+    if (!url.startsWith("/api/v1/files/")) {
+      throw new NeonApiError(400, "invalid_input", "Not a Neon file URL.");
+    }
+    return (await this.send("GET", url, { expectedBytes: size })).body;
+  }
+}
+
+/** The file name a `Content-Disposition` header gives, its UTF-8 form first, or null. */
+export function dispositionName(header: string | undefined): string | null {
+  if (header === undefined) return null;
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (extended) {
+    try {
+      return decodeURIComponent(extended[1]!.trim());
+    } catch {
+      // Fall back to the plain name.
+    }
+  }
+  const plain =
+    /filename\s*=\s*"((?:\\.|[^"\\])*)"/i.exec(header) ?? /filename\s*=\s*([^;]+)/i.exec(header);
+  return plain ? plain[1]!.replace(/\\(.)/g, "$1").trim() : null;
 }

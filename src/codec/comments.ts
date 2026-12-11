@@ -23,7 +23,8 @@ export interface LocalComment {
   block: boolean;
   /**
    * Whether it was closed. An unclosed comment hides the rest of the note, so none of that
-   * rest is sent; the sync asks before a push that would remove it from Neon.
+   * rest is sent; a note whose open comment hides what its page holds waits to be pushed until
+   * the comment is closed.
    */
   closed: boolean;
 }

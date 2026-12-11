@@ -103,6 +103,16 @@ describe("PluginStore", () => {
   });
 });
 
+describe("the sync mark", () => {
+  it("is shared through data.json, for another device to read", async () => {
+    const shared: SharedData = { data: null };
+    const { store: laptop } = await device(shared, "laptop");
+    await laptop.setSyncMark("m1");
+    const { store: phone } = await device(shared, "phone");
+    expect(phone.settings.syncMark).toBe("m1");
+  });
+});
+
 describe("the root folder", () => {
   it("can still be chosen after syncing is turned on, until it is connected", async () => {
     const { store } = await device({ data: null }, "laptop");

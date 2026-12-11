@@ -58,7 +58,10 @@ export function install(source: string, vault: string): string {
   return folder;
 }
 
-/** A stand-in for the `obsidian` module, enough for main.js to load. */
+/**
+ * A stand-in for the `obsidian` module, enough for main.js to load: the classes it extends as it
+ * loads, and what its code names.
+ */
 function obsidianStub(): Record<string, unknown> {
   class Component {}
   class Plugin extends Component {}
@@ -66,12 +69,19 @@ function obsidianStub(): Record<string, unknown> {
   return {
     Plugin,
     Component,
+    ItemView: Stub,
+    Modal: Stub,
+    MarkdownView: Stub,
     PluginSettingTab: Stub,
     Setting: Stub,
     Notice: Stub,
     TFile: Stub,
     TFolder: Stub,
-    Platform: { isDesktopApp: true, isMobileApp: false },
+    Keymap: { isModEvent: () => false },
+    Platform: { isDesktopApp: true, isMobileApp: false, isMobile: false },
+    addIcon: () => undefined,
+    setIcon: () => undefined,
+    debounce: (callback: () => void) => callback,
     normalizePath: (path: string) => path,
     requestUrl: () => Promise.reject(new Error("no network in the install check")),
   };

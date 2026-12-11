@@ -55,6 +55,31 @@ test: ## Run the tests
 install-check: build ## Install the built plugin into VAULT, or a throwaway vault folder, and check that it loads
 	$(BUN) scripts/install-check.ts $(VAULT)
 
+.PHONY: integration
+integration: ## Sync two vaults with a throwaway Neon, from the images NEON_SERVER_IMAGE and NEON_WEB_IMAGE name, then remove it
+	$(BUN) scripts/integration.ts
+
+.PHONY: e2e
+e2e: ## Run the plugin in a real Obsidian, on Linux in a container, against a throwaway Neon from the same images
+	$(BUN) scripts/e2e.ts
+
+.PHONY: e2e-clean
+e2e-clean: ## Remove the end-to-end tests' image, and the volume of Obsidian downloads they keep
+	docker image rm --force neon-teamspace-obsidian-e2e:local
+	docker volume rm --force neon-teamspace-obsidian-e2e-cache
+
+## Release
+
+.PHONY: version
+version: ## Write VERSION, X.Y.Z or X.Y.Z-beta.N, into manifest.json, package.json and versions.json
+	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
+	$(BUN) scripts/release.ts set $(VERSION)
+
+.PHONY: release-check
+release-check: ## Fail unless manifest.json, package.json and versions.json name VERSION, as the release workflow checks its tag
+	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
+	$(BUN) scripts/release.ts check $(VERSION)
+
 ## Corpus
 
 .PHONY: sync-corpus
