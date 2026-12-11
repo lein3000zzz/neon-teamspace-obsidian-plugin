@@ -641,6 +641,28 @@ export class Run {
    */
   private applyRename(from: string, to: string, ours = false): void {
     const { index, state } = this.ctx;
+    // Notes moved out of the root folder before: followed outside, and syncing again as they
+    // did once back in.
+    for (const entry of [...state.detached]) {
+      if (!within(entry.path, from)) continue;
+      const path = `${to}${entry.path.slice(from.length)}`;
+      const { id } = entry.record;
+      if (
+        within(path, this.root) &&
+        isNote(path) &&
+        index.pageAt(path) === null &&
+        index.page(id) === null
+      ) {
+        index.putPage({ ...entry.record, path });
+        state.unlinked = state.unlinked.filter((other) => other !== id);
+        state.ask = state.ask.filter((item) => !(item.kind === "moved-out" && item.pageId === id));
+        state.detached = state.detached.filter((other) => other !== entry);
+        continue;
+      }
+      entry.path = path;
+      for (const item of state.ask)
+        if (item.kind === "moved-out" && item.pageId === id) item.path = path;
+    }
     const moves: Array<[PageRecord, string]> = [];
     for (const record of index.pages()) {
       if (record.path === from) moves.push([record, to]);
@@ -649,9 +671,14 @@ export class Run {
     }
     for (const [record, path] of moves) {
       if (!within(path, this.root) || !isNote(path)) {
-        // Out of the root folder: it stops syncing, and the person may trash the page.
+        // Out of the root folder: it stops syncing, and the person may trash the page. Its
+        // record is kept aside, for the note to sync again should it come back.
         index.removePage(record.id);
         if (!state.unlinked.includes(record.id)) state.unlinked.push(record.id);
+        state.detached = [
+          ...state.detached.filter((entry) => entry.record.id !== record.id),
+          { record, path },
+        ];
         this.ask({ kind: "moved-out", pageId: record.id, path, title: record.title });
         continue;
       }

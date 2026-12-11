@@ -287,6 +287,65 @@ describe("renames and moves made in the vault", () => {
   });
 });
 
+describe("a note moved out of the root folder and back", () => {
+  async function move(h: Awaited<ReturnType<typeof twoPages>>["h"], from: string, to: string) {
+    await h.vault.rename(from, to);
+    h.engine.noteRenamed(from, to);
+    await settle();
+  }
+
+  it("syncs as it did when it comes back before the next sync", async () => {
+    const { h, a } = await twoPages();
+    await move(h, `${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    await move(h, "Archive/Alpha.md", "Elsewhere/Alpha.md");
+    await move(h, "Elsewhere/Alpha.md", `${GENERAL}/Alpha.md`);
+    await h.vault.write(`${GENERAL}/Alpha.md`, "Alpha's text here\n\nMore\n");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(result.ask).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(h.neon.count("renamePage")).toBe(0);
+    expect(h.neon.textOf(a)).toBe("Alpha's text here\n\nMore");
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha.md`, `${GENERAL}/Beta.md`]);
+  });
+
+  it("syncs as it did when it comes back after a sync asked about it", async () => {
+    const { h, a } = await twoPages();
+    await move(h, `${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    expect((await h.engine.sync()).ask).toEqual([
+      expect.objectContaining({ kind: "moved-out", pageId: a }),
+    ]);
+    await move(h, "Archive/Alpha.md", "Archive/Old/Alpha.md");
+    await move(h, "Archive/Old/Alpha.md", `${GENERAL}/Alpha back.md`);
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(result.ask).toEqual([]);
+    expect(await h.engine.askList()).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(h.neon.pages.size).toBe(2);
+    expect(h.neon.pages.get(a)!.title).toBe("Alpha back");
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha back.md`, `${GENERAL}/Beta.md`]);
+  });
+
+  it("stays the person's once they answered the question", async () => {
+    const { h, a } = await twoPages();
+    await move(h, `${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    const asked = await h.engine.sync();
+    await h.engine.resolve(asked.ask[0]!, "keep");
+    await move(h, "Archive/Alpha.md", `${GENERAL}/Alpha copy.md`);
+
+    await h.engine.sync();
+
+    // A note of the person's own, now: a page of its own, and the first stays as it was.
+    expect(h.neon.pageByTitle("Alpha copy")).toBeDefined();
+    expect(h.neon.pages.get(a)!.title).toBe("Alpha");
+  });
+});
+
 describe("deletes made in the vault", () => {
   it("trashes the page at the next sync once the grace passed", async () => {
     const { h, a } = await twoPages();

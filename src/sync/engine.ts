@@ -402,12 +402,17 @@ export class SyncEngine {
   }
 
   /**
-   * Whether an event at a path matters to the sync: in the root folder, a synced file, or a
-   * file an upload not yet answered sends.
+   * Whether an event at a path matters to the sync: in the root folder, a synced file, a file
+   * an upload not yet answered sends, or a note moved out of the root folder.
    */
   private concerns(path: string): boolean {
     if (within(path, this.options.settings().root)) return true;
-    if (this.state?.inflight.some((entry) => within(entry.path, path))) return true;
+    const state = this.state;
+    if (state?.inflight.some((entry) => within(entry.path, path))) return true;
+    // A note moved out of the root folder, now or before, is followed wherever it goes.
+    if (state?.detached.some((entry) => within(entry.path, path))) return true;
+    if (state?.events.some((event) => event.kind === "rename" && within(event.to, path)))
+      return true;
     return this.index.files().some((file) => within(file.path, path));
   }
 
@@ -587,6 +592,11 @@ export class SyncEngine {
     } else if (choice === "unlink") {
       this.index.removePage(item.pageId);
       if (!state.unlinked.includes(item.pageId)) state.unlinked.push(item.pageId);
+      prune = null;
+    }
+    if (item.kind === "moved-out") {
+      // Answered: the note moved out is the person's from now on.
+      state.detached = state.detached.filter((entry) => entry.record.id !== item.pageId);
       prune = null;
     }
     drop();

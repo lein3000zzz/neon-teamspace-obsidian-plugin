@@ -126,6 +126,12 @@ export interface SyncState {
   ask: AskItem[];
   /** The pages the person stopped syncing, whose notes stay as they are. */
   unlinked: string[];
+  /**
+   * The notes moved out of the root folder, each with its record as it was and where it is
+   * now, until the person answers the question about it: one moved back in syncs again as it
+   * did, instead of becoming a page of its own.
+   */
+  detached: Array<{ record: PageRecord; path: string }>;
   /** The conflicts found and not yet dismissed, oldest first. */
   conflicts: StoredConflict[];
 }
@@ -144,6 +150,7 @@ export function emptyState(server: string, person: string, root: string): SyncSt
     inflight: [],
     ask: [],
     unlinked: [],
+    detached: [],
     conflicts: [],
   };
 }
