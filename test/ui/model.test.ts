@@ -11,6 +11,7 @@ import {
   panelStatus,
   planNote,
   planRows,
+  planTitle,
   progressText,
   splitPath,
   statusText,
@@ -142,7 +143,15 @@ describe("the words of the panel and the status bar", () => {
   });
 
   it("set out the first sync's numbers", () => {
-    const plan = { notes: 12, attachments: 3, bytes: 4 * 1024 * 1024, existing: 0 };
+    const plan = {
+      notes: 12,
+      attachments: 3,
+      bytes: 4 * 1024 * 1024,
+      existing: 0,
+      first: true,
+      workspaces: ["Acme"],
+      conflicts: "Neon conflicts",
+    };
     expect(planRows(plan)).toEqual([
       { label: "Notes to write", value: "12" },
       { label: "Attachments to download", value: "3" },
@@ -152,8 +161,25 @@ describe("the words of the panel and the status bar", () => {
       label: "Notes already here",
       value: "2",
     });
-    expect(planNote({ ...plan, existing: 2 })).toMatch(/conflicts folder/);
-    expect(planNote(plan)).not.toMatch(/conflicts folder/);
+    expect(planNote({ ...plan, existing: 2 })).toMatch(/goes to Neon conflicts/);
+    expect(planNote({ ...plan, existing: 2 })).toMatch(/wait for your answer/);
+    expect(planNote(plan)).not.toMatch(/conflicts/);
+    expect(planTitle(plan)).toBe("First sync with Neon");
+  });
+
+  it("ask about workspaces chosen later as such, leaving the others to sync", () => {
+    const plan = {
+      notes: 2,
+      attachments: 0,
+      bytes: 10,
+      existing: 0,
+      first: false,
+      workspaces: ["Other"],
+      conflicts: "Neon conflicts",
+    };
+    expect(planTitle(plan)).toBe("Sync Other for the first time?");
+    expect(planNote(plan)).toMatch(/Leave out skips only these/);
+    expect(planNote(plan)).not.toMatch(/first sync sends nothing/);
   });
 });
 

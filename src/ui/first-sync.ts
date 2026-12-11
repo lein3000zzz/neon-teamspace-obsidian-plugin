@@ -1,7 +1,7 @@
 import { Modal, Setting, type App } from "obsidian";
 
 import type { FirstSyncPlan } from "../sync/result";
-import { planNote, planRows } from "./model";
+import { planNote, planRows, planTitle } from "./model";
 
 /**
  * The question a device's first sync asks, with what it will write: how many notes and
@@ -19,7 +19,7 @@ export class FirstSyncModal extends Modal {
   }
 
   override onOpen(): void {
-    this.titleEl.setText("First sync with Neon");
+    this.titleEl.setText(planTitle(this.plan));
     const { contentEl } = this;
     contentEl.addClass("neon-teamspace-first-sync");
     const list = contentEl.createEl("dl", { cls: "neon-teamspace-plan" });
@@ -30,7 +30,7 @@ export class FirstSyncModal extends Modal {
     contentEl.createEl("p", { text: planNote(this.plan) });
     new Setting(contentEl)
       .addButton((button) =>
-        button.setButtonText("Cancel").onClick(() => {
+        button.setButtonText(this.plan.first ? "Cancel" : "Leave out").onClick(() => {
           this.close();
         }),
       )

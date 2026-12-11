@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { resultText } from "../../src/sync/summary";
 import { harness } from "../fixtures/sync";
 
 describe("the first sync", () => {
@@ -26,6 +27,9 @@ describe("the first sync", () => {
       attachments: 0,
       bytes: 0,
       existing: 0,
+      first: true,
+      workspaces: ["Acme"],
+      conflicts: "Neon conflicts",
     });
     expect(h.plans[0]!.bytes).toBeGreaterThan(0);
     expect(h.vault.notes()).toEqual([
@@ -64,12 +68,40 @@ describe("the first sync", () => {
     const declined = await h.engine.sync();
 
     expect(h.plans).toHaveLength(2);
-    expect(h.plans[1]!.notes).toBe(1);
+    expect(h.plans[1]).toEqual(
+      expect.objectContaining({ notes: 1, existing: 0, first: false, workspaces: ["Other"] }),
+    );
     expect(declined.errors).toEqual([]);
+    expect(declined.skipped).toEqual(["Other"]);
+    expect(resultText(declined)).toBe(
+      "Everything is in sync. Left out Other; the next sync asks again.",
+    );
     expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md"]);
     h.answer.yes = true;
     await h.engine.sync();
     expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md", "Neon/Other/Team/There.md"]);
+  });
+
+  it("takes in a workspace chosen later as a first sync does, sending nothing to it", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");
+    await h.engine.sync();
+    const other = h.neon.addWorkspace("Other");
+    const team = h.neon.addTeamspace(other, "Team");
+    h.neon.addPage(other, { teamspace_id: team }, "There", "x");
+    h.settings.workspaces.push(other);
+    // Its folder holds notes already: one of its page, and one Neon has no page for.
+    await h.vault.write("Neon/Other/Team/There.md", "x\n");
+    await h.vault.write("Neon/Other/Team/Old/Mine.md", "Mine\n");
+
+    const result = await h.engine.sync();
+
+    expect(h.plans[1]).toEqual(expect.objectContaining({ existing: 2, first: false }));
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(h.vault.files.has("Neon/Other/Team/Old.md")).toBe(false);
+    expect(result.ask).toEqual([
+      expect.objectContaining({ kind: "unmatched", path: "Neon/Other/Team/Old/Mine.md" }),
+    ]);
   });
 
   it("refuses a push before the device's first sync, writing nothing", async () => {

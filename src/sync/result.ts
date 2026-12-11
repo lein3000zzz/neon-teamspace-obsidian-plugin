@@ -75,6 +75,8 @@ export interface SyncResult {
   attachments: { downloaded: number; uploaded: number };
   /** Notes changed here that a pull left alone: the next push sends them. */
   waiting: string[];
+  /** Workspaces chosen later that the person left out of this sync: the next asks again. */
+  skipped: string[];
 }
 
 export function emptyResult(mode: SyncMode): SyncResult {
@@ -88,6 +90,7 @@ export function emptyResult(mode: SyncMode): SyncResult {
     errors: [],
     attachments: { downloaded: 0, uploaded: 0 },
     waiting: [],
+    skipped: [],
   };
 }
 
@@ -99,8 +102,14 @@ export interface FirstSyncPlan {
   attachments: number;
   /** About how many bytes those come to. */
   bytes: number;
-  /** Notes already in the root folder, which another device synced, that it will take in. */
+  /** Notes already in the folders it syncs, which another device synced, that it will take in. */
   existing: number;
+  /** Whether it is the device's first sync, rather than that of workspaces chosen later. */
+  first: boolean;
+  /** The names of the workspaces it syncs for the first time. */
+  workspaces: string[];
+  /** The folder a note's own version goes to when it differs from its page. */
+  conflicts: string;
 }
 
 /** How far a sync is. */

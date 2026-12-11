@@ -360,7 +360,15 @@ describe("the panel's view", () => {
 describe("the first sync's question", () => {
   it("sets out the counts, and answers Sync or Cancel", () => {
     const answers: boolean[] = [];
-    const plan = { notes: 4, attachments: 1, bytes: 2048, existing: 0 };
+    const plan = {
+      notes: 4,
+      attachments: 1,
+      bytes: 2048,
+      existing: 0,
+      first: true,
+      workspaces: ["Acme"],
+      conflicts: "Neon conflicts",
+    };
     const modal = new FirstSyncModal({} as never, plan, (yes) => answers.push(yes));
     modal.open();
     const content = modal.contentEl as unknown as FakeElement;
@@ -378,5 +386,25 @@ describe("the first sync's question", () => {
     declined.open();
     (declined.contentEl as unknown as FakeElement).button("Cancel").click();
     expect(answers).toEqual([true, false]);
+  });
+
+  it("asks about workspaces chosen later by name, with Leave out", () => {
+    const answers: boolean[] = [];
+    const plan = {
+      notes: 1,
+      attachments: 0,
+      bytes: 10,
+      existing: 0,
+      first: false,
+      workspaces: ["Other"],
+      conflicts: "Neon conflicts",
+    };
+    const modal = new FirstSyncModal({} as never, plan, (yes) => answers.push(yes));
+    modal.open();
+    expect((modal.titleEl as unknown as FakeElement).textContent).toBe(
+      "Sync Other for the first time?",
+    );
+    (modal.contentEl as unknown as FakeElement).button("Leave out").click();
+    expect(answers).toEqual([false]);
   });
 });

@@ -210,6 +210,8 @@ export class Run {
    * apart: none becomes a page while the question about the missing notes is open.
    */
   private readonly unsure = new Set<string>();
+  /** The folders of the workspaces this sync syncs for the first time. */
+  private readonly firstTime = new Set<string>();
   /** Synced pages whose notes were deleted, their grace passed or not, and where from. */
   private readonly gone = new Set<string>();
   private readonly deletedFrom = new Map<string, string>();
@@ -290,15 +292,20 @@ export class Run {
     // asks first.
     const newcomers = fresh ? listed : listed.filter((entry) => entry.previous === null);
     if (newcomers.length > 0) {
-      const plan = await this.plan(newcomers);
+      const plan = await this.plan(newcomers, fresh);
       if (!(await this.ctx.confirm(plan))) {
         if (fresh || newcomers.length === listed.length) {
           this.result.ran = false;
           return this.finish();
         }
         listed = listed.filter((entry) => !newcomers.includes(entry));
+        this.result.skipped = newcomers.map((entry) => entry.workspace.name);
       }
     }
+    // A workspace synced for the first time is taken in as a device's first sync is: what is
+    // in its folder already is matched with its pages, and nothing is sent to it.
+    for (const entry of listed)
+      if (entry.previous === null) this.firstTime.add(joinPath(this.root, entry.workspace.folder));
 
     // The workspaces as this listing has them, for the paths of notes.
     for (const entry of listed) this.putWorkspace(entry.workspace);
@@ -308,7 +315,7 @@ export class Run {
 
     for (const entry of listed) {
       try {
-        await this.syncWorkspace(entry, fresh);
+        await this.syncWorkspace(entry, fresh || entry.previous === null);
         // The cursor moves on once every page's changes are in.
         if (this.pulls && this.scope === null) {
           entry.workspace.cursor = entry.cursor;
@@ -490,7 +497,7 @@ export class Run {
   }
 
   /** What a device's first sync will make: every page's note and attachment, read first. */
-  private async plan(listed: Listed[]): Promise<FirstSyncPlan> {
+  private async plan(listed: Listed[], first: boolean): Promise<FirstSyncPlan> {
     const { api, vault } = this.ctx;
     const ids = listed.flatMap((entry) =>
       Object.values(entry.workspace.pages)
@@ -515,8 +522,23 @@ export class Run {
       const info = await api.fileInfo(url).catch(() => null);
       bytes += info?.size ?? 0;
     });
-    const existing = (await walk(vault, this.root)).files.filter(isNote).length;
-    return { notes: ids.length, attachments: urls.size, bytes, existing };
+    // The notes in the folders it syncs: all of the root at a device's first sync, else those of
+    // the workspaces it syncs for the first time.
+    const folders = first
+      ? [this.root]
+      : listed.map((entry) => joinPath(this.root, entry.workspace.folder));
+    let existing = 0;
+    for (const folder of folders)
+      existing += (await walk(vault, folder)).files.filter(isNote).length;
+    return {
+      notes: ids.length,
+      attachments: urls.size,
+      bytes,
+      existing,
+      first,
+      workspaces: listed.map((entry) => entry.workspace.name),
+      conflicts: joinPath(parentOf(this.root), `${nameOf(this.root)} conflicts`),
+    };
   }
 
   /** A page's markdown, read once in a sync. */
@@ -654,6 +676,8 @@ export class Run {
         .map((record) => record.path);
       for (const path of [...this.unknown, ...placed]) {
         if (!this.inScope(path)) continue;
+        // A workspace synced for the first time sends nothing yet: no folder notes either.
+        if ([...this.firstTime].some((folder) => within(path, folder))) continue;
         const parts = path.slice(this.root.length + 1).split("/");
         for (let depth = 3; depth < parts.length; depth += 1) {
           const folder = joinPath(this.root, ...parts.slice(0, depth));

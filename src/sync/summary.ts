@@ -25,5 +25,9 @@ export function resultText(result: SyncResult): string {
   if (result.ask.length > 0)
     parts.push(`${count(result.ask.length, "question", "questions")} for you`);
   if (result.errors.length > 0) parts.push(count(result.errors.length, "problem", "problems"));
-  return parts.length === 0 ? "Everything is in sync." : `Synced: ${parts.join(", ")}.`;
+  const left =
+    result.skipped.length === 0
+      ? ""
+      : ` Left out ${result.skipped.join(", ")}; the next sync asks again.`;
+  return `${parts.length === 0 ? "Everything is in sync." : `Synced: ${parts.join(", ")}.`}${left}`;
 }

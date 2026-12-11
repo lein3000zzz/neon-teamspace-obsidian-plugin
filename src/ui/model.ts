@@ -239,12 +239,24 @@ export function planRows(plan: FirstSyncPlan): Array<{ label: string; value: str
   return rows;
 }
 
+/** The first sync's question: for the device, or for workspaces chosen later. */
+export function planTitle(plan: FirstSyncPlan): string {
+  return plan.first
+    ? "First sync with Neon"
+    : `Sync ${plan.workspaces.join(", ")} for the first time?`;
+}
+
 /** What the first sync's question says beside its numbers. */
 export function planNote(plan: FirstSyncPlan): string {
-  const parts = ["Nothing is written until you choose Sync. The first sync sends nothing to Neon."];
+  const parts = plan.first
+    ? ["Nothing is written until you choose Sync. The first sync sends nothing to Neon."]
+    : [
+        `Nothing is written in ${plan.workspaces.join(", ")} until you choose Sync, and nothing is sent to ${plan.workspaces.length === 1 ? "it" : "them"} this time.`,
+        "Leave out skips only these: this sync goes on with the other workspaces, and the next sync asks again.",
+      ];
   if (plan.existing > 0) {
     parts.push(
-      "Notes already in the folder that match their page are taken in, and the others are kept in the conflicts folder.",
+      `Notes already here that hold what their page does are taken in. Where a note differs from its page, your version goes to ${plan.conflicts} and the note takes Neon's. Notes Neon has no page for wait for your answer in the panel.`,
     );
   }
   return parts.join(" ");
