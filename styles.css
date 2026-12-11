@@ -132,33 +132,35 @@ button.neon-teamspace-row-main {
   overflow-wrap: anywhere;
 }
 
+/* The word says the kind of change in the text colour, which reads in either theme; the colour
+   of the kind is a bar beside it, not the text's. */
 .neon-teamspace-tag {
-  padding: 0 var(--size-4-1);
+  padding: 0 var(--size-4-1) 0 calc(var(--size-4-1) + 3px);
   border-radius: var(--radius-s);
   background: var(--background-modifier-border);
-  color: var(--text-muted);
+  color: var(--text-normal);
   font-size: var(--font-ui-smaller);
 }
 
 .neon-teamspace-tag-new {
-  color: var(--color-green);
+  box-shadow: inset 3px 0 0 var(--color-green);
 }
 
 .neon-teamspace-tag-changed {
-  color: var(--color-orange);
+  box-shadow: inset 3px 0 0 var(--color-orange);
 }
 
 .neon-teamspace-tag-deleted,
 .neon-teamspace-tag-trashed,
 .neon-teamspace-tag-missing,
 .neon-teamspace-tag-out-of-reach {
-  color: var(--color-red);
+  box-shadow: inset 3px 0 0 var(--color-red);
 }
 
 .neon-teamspace-tag-renamed,
 .neon-teamspace-tag-moved,
 .neon-teamspace-tag-moved-out {
-  color: var(--color-blue);
+  box-shadow: inset 3px 0 0 var(--color-blue);
 }
 
 .neon-teamspace-row-actions {
