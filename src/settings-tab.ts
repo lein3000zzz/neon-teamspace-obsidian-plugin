@@ -1,4 +1,4 @@
-import { Platform, PluginSettingTab, Setting, type App } from "obsidian";
+import { Platform, PluginSettingTab, Setting, debounce, type App } from "obsidian";
 
 import type NeonTeamspacePlugin from "./main";
 import { ServerField, checkFolderName, checkFolderPath, workspaceRows } from "./settings";
@@ -14,6 +14,20 @@ export class NeonSettingTab extends PluginSettingTab {
 
   /** Whether the tab is open, to draw it again when the settings change on disk. */
   private shown = false;
+  /** The list of workspaces, drawn again once a token pasted connects the device. */
+  private list: HTMLElement | null = null;
+  /** Draws the list of workspaces again, once the person stops typing a token. */
+  private readonly relist = debounce(
+    () => {
+      const list = this.list;
+      if (list === null || !this.shown) return;
+      list.empty();
+      void this.workspaces(list);
+      void this.plugin.ui?.refresh();
+    },
+    600,
+    true,
+  );
 
   /** Draws the tab again if it is open. */
   refresh(): void {
@@ -169,12 +183,15 @@ export class NeonSettingTab extends PluginSettingTab {
             .setValue(plugin.store.credentials.apiToken)
             .onChange((value) => {
               plugin.setApiToken(value.trim());
+              // The device may be connected now: the workspaces it reaches are listed.
+              this.relist();
             });
         });
     }
 
     new Setting(containerEl).setName("Workspaces").setHeading();
     const list = containerEl.createDiv();
+    this.list = list;
     void this.workspaces(list);
   }
 

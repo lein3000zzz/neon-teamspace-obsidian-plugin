@@ -108,7 +108,7 @@ describe("a round trip with Neon", function () {
     expect(url.searchParams.get("response_type")).toBe("code");
   });
 
-  it("bug: pasting an API token leaves the workspaces list saying to connect until the settings are reopened", async function () {
+  it("lists the workspaces once an API token is pasted, without the settings opened again", async function () {
     await openSettings();
     await setting("Sign in with")
       .$("select.dropdown:not(.is-measuring)")

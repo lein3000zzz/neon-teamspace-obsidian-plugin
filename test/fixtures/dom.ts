@@ -94,6 +94,15 @@ export class FakeElement {
     this.ownText = "";
   }
 
+  /** Takes it out of the page. */
+  remove(): void {
+    const parent = this.parent;
+    if (parent === null) return;
+    const at = parent.children.indexOf(this);
+    if (at >= 0) parent.children.splice(at, 1);
+    this.parent = null;
+  }
+
   setText(text: string): void {
     this.empty();
     this.ownText = text;

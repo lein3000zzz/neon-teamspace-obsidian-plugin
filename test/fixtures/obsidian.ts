@@ -85,17 +85,151 @@ class ButtonComponent {
     this.buttonEl.addEventListener("click", callback);
     return this;
   }
+
+  setDisabled(disabled: boolean): this {
+    this.buttonEl.disabled = disabled;
+    return this;
+  }
+}
+
+/** A text field, whose changes the test makes through `change`. */
+class TextComponent {
+  readonly inputEl: FakeElement & { type?: string };
+  private value = "";
+  private changed: ((value: string) => unknown) | null = null;
+
+  constructor(parent: FakeElement) {
+    this.inputEl = parent.createEl("input");
+  }
+
+  setPlaceholder(text: string): this {
+    this.inputEl.setAttr("placeholder", text);
+    return this;
+  }
+
+  setValue(value: string): this {
+    this.value = value;
+    return this;
+  }
+
+  getValue(): string {
+    return this.value;
+  }
+
+  onChange(callback: (value: string) => unknown): this {
+    this.changed = callback;
+    return this;
+  }
+
+  /** The person types: the field's value changes. */
+  change(value: string): unknown {
+    this.value = value;
+    return this.changed?.(value);
+  }
+}
+
+class ToggleComponent {
+  value = false;
+  private changed: ((value: boolean) => unknown) | null = null;
+
+  constructor(readonly parent: FakeElement) {}
+
+  setValue(value: boolean): this {
+    this.value = value;
+    return this;
+  }
+
+  onChange(callback: (value: boolean) => unknown): this {
+    this.changed = callback;
+    return this;
+  }
+
+  change(value: boolean): unknown {
+    this.value = value;
+    return this.changed?.(value);
+  }
+}
+
+class DropdownComponent {
+  value = "";
+  private changed: ((value: string) => unknown) | null = null;
+
+  addOption(_value: string, _label: string): this {
+    return this;
+  }
+
+  setValue(value: string): this {
+    this.value = value;
+    return this;
+  }
+
+  onChange(callback: (value: string) => unknown): this {
+    this.changed = callback;
+    return this;
+  }
+
+  change(value: string): unknown {
+    this.value = value;
+    return this.changed?.(value);
+  }
 }
 
 export class Setting {
   readonly settingEl: FakeElement;
+  readonly nameEl: FakeElement;
+  readonly descEl: FakeElement;
+  /** The fields made in it, for a test to change. */
+  readonly texts: TextComponent[] = [];
+  readonly toggles: ToggleComponent[] = [];
+  readonly dropdowns: DropdownComponent[] = [];
+  /** Every setting made, newest last, for a test to find one by its name. */
+  static readonly made: Setting[] = [];
 
   constructor(parent: FakeElement) {
     this.settingEl = parent.createDiv({ cls: "setting-item" });
+    this.nameEl = this.settingEl.createDiv({ cls: "setting-item-name" });
+    this.descEl = this.settingEl.createDiv({ cls: "setting-item-description" });
+    Setting.made.push(this);
+  }
+
+  setName(name: string): this {
+    this.nameEl.setText(name);
+    return this;
+  }
+
+  setDesc(desc: string): this {
+    this.descEl.setText(desc);
+    return this;
+  }
+
+  setHeading(): this {
+    this.settingEl.addClass("setting-item-heading");
+    return this;
   }
 
   addButton(build: (button: ButtonComponent) => unknown): this {
     build(new ButtonComponent(this.settingEl));
+    return this;
+  }
+
+  addText(build: (text: TextComponent) => unknown): this {
+    const text = new TextComponent(this.settingEl);
+    this.texts.push(text);
+    build(text);
+    return this;
+  }
+
+  addToggle(build: (toggle: ToggleComponent) => unknown): this {
+    const toggle = new ToggleComponent(this.settingEl);
+    this.toggles.push(toggle);
+    build(toggle);
+    return this;
+  }
+
+  addDropdown(build: (dropdown: DropdownComponent) => unknown): this {
+    const dropdown = new DropdownComponent();
+    this.dropdowns.push(dropdown);
+    build(dropdown);
     return this;
   }
 }
