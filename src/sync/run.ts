@@ -1855,8 +1855,13 @@ export class Run {
       }
     }
     // Changed since it was sent, or its files wait for an upload: a merge sends the rest, on the
-    // page as the create made it. With no such base, the merge keeps the note as a conflict.
+    // page as the create made it. With no such base, the merge keeps the note as a conflict. Its
+    // stamp is Neon's version's, so that a sync that leaves it is followed by one that sends it.
     if (asMade) await bases.put(remote.id, page.revision, page.markdown);
+    index.putPage({
+      ...record,
+      stamp: await sha256(pullNote(this.codec, page.markdown, text, path, remote.id)),
+    });
     this.notes.set(remote.id, { kind: "dirty", text });
     await this.save();
   }

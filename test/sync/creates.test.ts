@@ -140,6 +140,26 @@ describe("a create whose answer was lost", () => {
     expect(h.vault.text(`${GENERAL}/New.md`)).toBe("Fresh\n\nTeammate's line\n");
   });
 
+  it("sends an edit made before its answer came, at a later sync when the first merge failed", async () => {
+    const h = await lostCreate();
+    await h.vault.write(`${GENERAL}/New.md`, "Fresh\n\nAdded later\n");
+    // Bound at this sync, whose merge Neon cannot take; a teammate then writes in the page.
+    for (let i = 0; i < 5; i += 1)
+      h.neon.fault("editMarkdown", {
+        kind: "error",
+        error: new NeonApiError(503, "unavailable", "Try later."),
+      });
+    await h.engine.sync();
+    const id = titled(h, "New")[0]!.id;
+    h.neon.edit(id, `${h.neon.textOf(id)}\n\nTeammate's line`);
+
+    await h.engine.sync();
+
+    expect(h.neon.textOf(id)).toContain("Added later");
+    expect(h.neon.textOf(id)).toContain("Teammate's line");
+    expect(h.vault.text(`${GENERAL}/New.md`)).toContain("Added later");
+  });
+
   it("takes Neon's changes into a note left as it was sent", async () => {
     const h = await lostCreate();
     const id = titled(h, "New")[0]!.id;
