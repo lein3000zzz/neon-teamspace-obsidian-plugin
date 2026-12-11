@@ -278,6 +278,43 @@ describe("pushing an edited note", () => {
   });
 });
 
+describe("a note with a comment left open", () => {
+  for (const opener of ["%%", "<!--"]) {
+    it(`waits, rather than take out of Neon what ${opener} hides, until it is closed`, async () => {
+      const { h, id } = await synced("One\n\nTwo\n\nThree, by a teammate");
+      await h.vault.write(NOTES, `One ${opener} draft idea\n\nTwo\n\nThree, by a teammate\n`);
+
+      const result = await h.engine.sync();
+
+      expect(h.neon.textOf(id)).toBe("One\n\nTwo\n\nThree, by a teammate");
+      expect(h.neon.count("editMarkdown")).toBe(0);
+      expect(result.errors.map((error) => error.message)).toEqual([
+        "Notes.md has a comment, %% or <!--, that is never closed, which hides the rest of the note from Neon. Close it to send the note.",
+      ]);
+      expect(h.vault.text(NOTES)).toBe(`One ${opener} draft idea\n\nTwo\n\nThree, by a teammate\n`);
+
+      const close = opener === "%%" ? "%%" : "-->";
+      await h.vault.write(
+        NOTES,
+        `One ${opener} draft idea ${close}\n\nTwo, edited\n\nThree, by a teammate\n`,
+      );
+      const closed = await h.engine.sync();
+      expect(closed.errors).toEqual([]);
+      expect(h.neon.textOf(id)).toBe("One\n\nTwo, edited\n\nThree, by a teammate");
+    });
+  }
+
+  it("is sent when what it hides is the note's own", async () => {
+    const { h, id } = await synced("One\n\nTwo");
+    await h.vault.write(NOTES, "One\n\nTwo, edited\n\n%% a thought still being written\n");
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.textOf(id)).toBe("One\n\nTwo, edited");
+  });
+});
+
 describe("pushing new notes", () => {
   it("makes pages of them, parents first, and of a folder without a note", async () => {
     const { h } = await synced();

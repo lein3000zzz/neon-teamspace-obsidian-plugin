@@ -42,7 +42,7 @@ import { sha256 } from "./hash";
 import { alike } from "./likeness";
 import type { BaseStore, MemoryIndex, PageRecord, ParentKey } from "./index-store";
 import type { LinkResolver } from "./links";
-import { pullNote, pushNote, sameAsBase, type NoteCodec } from "./notes";
+import { hiddenByOpenComment, pullNote, pushNote, sameAsBase, type NoteCodec } from "./notes";
 import type { OwnOps } from "./own-ops";
 import {
   assignNames,
@@ -2407,6 +2407,16 @@ export class Run {
     const base = await bases.get(record.id, record.revision);
     if (base === null) {
       await this.takeNeons(workspace, record, text, "no-base");
+      return;
+    }
+    // A comment left open hides the rest of the note: sent so, the merge would take what it
+    // hides out of the page. The note waits until it is closed.
+    if (hiddenByOpenComment(this.codec, text, base, record.path, record.id).length > 0) {
+      this.result.waiting.push(record.path);
+      this.error(
+        `${nameOf(record.path)} has a comment, %% or <!--, that is never closed, which hides the rest of the note from Neon. Close it to send the note.`,
+        { path: record.path, pageId: record.id },
+      );
       return;
     }
     const missing = new Set<string>();

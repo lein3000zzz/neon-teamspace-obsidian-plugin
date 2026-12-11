@@ -59,6 +59,37 @@ export function pushNote(
 }
 
 /**
+ * What a comment left open in a note hides from Neon, the comment's opener to the note's end,
+ * that the page holds: blocks of `base` a push would remove for it. Empty when every comment is
+ * closed, or what one hides is the note's own.
+ */
+export function hiddenByOpenComment(
+  codec: NoteCodec,
+  note: string,
+  base: string,
+  path: string,
+  pageId: string,
+): string[] {
+  const pushed = push({
+    note,
+    base,
+    dialect: codec.dialect,
+    lineBreaks: codec.lineBreaks,
+    path,
+    index: new IndexLinks(codec.index, codec.resolver, { pageId }),
+  });
+  const open = pushed.comments.filter((comment) => !comment.closed);
+  if (open.length === 0) return [];
+  const words = (text: string): string => text.replace(/\\/g, "").replace(/\s+/g, " ").trim();
+  const hidden = words(open.map((comment) => comment.cut).join("\n"));
+  const kept = new Set(pushed.markdown.split(/\n\s*\n/).map(words));
+  return stripBlockIds(base.replace(/\r\n?/g, "\n"))
+    .body.split(/\n\s*\n/)
+    .map(words)
+    .filter((block) => block !== "" && !kept.has(block) && hidden.includes(block));
+}
+
+/**
  * A lone `![[Title]]` paragraph unescaped: Neon writes such text as Obsidian has it, and a push
  * escapes it again so that Neon embeds no page the note did not, which is the same text.
  */
