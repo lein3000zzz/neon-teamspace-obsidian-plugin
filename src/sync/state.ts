@@ -107,6 +107,24 @@ export type Inflight =
       name: string;
       fileKind: "image" | "video" | "audio" | "file";
       at: number;
+    }
+  | {
+      /**
+       * A merge sent without an answer: sent again with its key and its very body, Neon answers
+       * as it did, or applies it once, rather than taking it for a second edit.
+       */
+      kind: "merge";
+      ref: string;
+      pageId: string;
+      /** The note it is of, where it is now. */
+      path: string;
+      /** The revision of the base it was sent with. */
+      revision: string;
+      /** The markdown it sent. */
+      markdown: string;
+      /** The note's markdown, on its own base, that it was made from. */
+      from: string;
+      at: number;
     };
 
 /**

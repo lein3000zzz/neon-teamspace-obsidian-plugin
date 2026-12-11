@@ -273,6 +273,40 @@ describe("a crash in the middle of a sync", () => {
     expect(second.errors).toEqual([]);
     expect(h.neon.textOf(id)).toBe("The first paragraph\n\nAdded here");
   });
+
+  for (const more of [false, true]) {
+    it(`sends a lost merge again as it was, so a teammate's later edit stands${more ? ", the note edited since" : ""}`, async () => {
+      const h = harness();
+      const id = h.neon.addPage(
+        h.workspace,
+        { teamspace_id: h.teamspace },
+        "Notes",
+        "Draft line\n\nAnother paragraph",
+      );
+      await h.engine.sync();
+      await h.vault.write(`${GENERAL}/Notes.md`, "Draft line, fixed by me\n\nAnother paragraph\n");
+      for (let i = 0; i < 5; i += 1) h.neon.fault("editMarkdown", { kind: "lose" });
+      const first = await h.engine.sync();
+      expect(first.errors).toHaveLength(1);
+      h.neon.edit(id, "Draft line, fixed by me and polished by a teammate\n\nAnother paragraph");
+      if (more)
+        await h.vault.write(
+          `${GENERAL}/Notes.md`,
+          "Draft line, fixed by me\n\nAnother paragraph\n\nAdded after\n",
+        );
+      h.restart();
+
+      const second = await h.engine.sync();
+
+      expect(second.errors).toEqual([]);
+      expect(second.conflicts).toEqual([]);
+      expect(h.neon.textOf(id)).toBe(
+        `Draft line, fixed by me and polished by a teammate\n\nAnother paragraph${more ? "\n\nAdded after" : ""}`,
+      );
+      expect(h.vault.text(`${GENERAL}/Notes.md`)).toBe(`${h.neon.textOf(id)}\n`);
+      expect((await h.engine.sync()).pushed).toEqual([]);
+    });
+  }
 });
 
 describe("a device whose index is gone", () => {

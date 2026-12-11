@@ -34,7 +34,7 @@
  */
 
 import { NeonApiError } from "../api/errors";
-import type { Page, PageMarkdown, Place } from "../api/types";
+import type { EditedPage, Page, PageMarkdown, Place } from "../api/types";
 import { stripBlockIds, type Dialect, type LineBreaks } from "../codec";
 import { fileKind, fileRefs, nameWithExtension } from "./attachments";
 import type { SyncApi, SyncSettings } from "./engine";
@@ -124,6 +124,9 @@ export interface LookEntry {
 /** A create written down before it is sent. */
 type CreateRequest = Extract<Inflight, { kind: "create" }>;
 
+/** A merge written down as it is sent. */
+type MergeRequest = Extract<Inflight, { kind: "merge" }>;
+
 /** How a synced note stands against its base. */
 export type NoteState =
   | { kind: "clean"; text: string }
@@ -200,6 +203,11 @@ function placeOf(parent: ParentKey): Place {
   if (parent === "private") return { private: true };
   if (parent.startsWith("teamspace:")) return { teamspace_id: parent.slice("teamspace:".length) };
   return { parent_id: parent.slice("page:".length) };
+}
+
+/** A text with its line endings as `\n`. */
+function lf(text: string): string {
+  return text.replace(/\r\n?/g, "\n");
 }
 
 function pad(n: number): string {
@@ -2351,7 +2359,16 @@ export class Run {
 
   /** Merges each note changed here into its page. */
   private async mergeNotes(workspace: WorkspaceRecord): Promise<void> {
-    const { index } = this.ctx;
+    const { index, state, bases } = this.ctx;
+    // A merge without an answer whose page no longer syncs, or whose base is gone since, as a
+    // pull took the page's changes in, is settled: Neon's page holds what it did.
+    for (const entry of [...state.inflight]) {
+      if (entry.kind !== "merge") continue;
+      const record = index.page(entry.pageId);
+      if (record !== null && record.workspaceId !== workspace.id) continue;
+      if (record === null || (await bases.get(entry.pageId, entry.revision)) === null)
+        state.inflight = state.inflight.filter((other) => other !== entry);
+    }
     const ids = index
       .pages()
       .filter(
@@ -2400,19 +2417,43 @@ export class Run {
       return;
     }
     const pushed = pushNote(this.codec, text, base, record.path, record.id);
-    if (sameAsBase(pushed, base)) {
+    const { state } = this.ctx;
+    const pending = state.inflight.find(
+      (entry): entry is MergeRequest => entry.kind === "merge" && entry.pageId === record.id,
+    );
+    if (sameAsBase(pushed, base) && pending === undefined) {
       index.putPage({ ...record, stamp: await sha256(text), syncedAt: this.ctx.now() });
       return;
     }
-    const ref = this.ctx.newRef();
-    let answer;
+    let sent = { base, revision: record.revision };
+    let answer: EditedPage;
     try {
-      answer = await this.retry(() =>
-        api.editMarkdown(record.id, {
-          operations: [{ op: "merge", base, markdown: pushed }],
-          client_ref: ref,
-        }),
-      );
+      const pendingBase =
+        pending === undefined ? null : await bases.get(record.id, pending.revision);
+      if (pending !== undefined && pendingBase !== null) {
+        // The merge sent before, whose answer was lost: sent again as it was, Neon answers it.
+        const first = await this.sendMerge(record, pending, pendingBase);
+        if (pending.from === pushed) {
+          answer = first;
+          sent = { base: pendingBase, revision: pending.revision };
+        } else {
+          // The note changed since: what changed goes on the page as that merge left it.
+          const left = this.mergedPage(first);
+          const onto =
+            left === null
+              ? null
+              : mergeTexts(pending.from, pushed, stripBlockIds(lf(left.markdown)).body);
+          if (left !== null && onto !== null) {
+            await bases.put(record.id, left.revision, left.markdown);
+            sent = { base: left.markdown, revision: left.revision };
+            answer = await this.sendMerge(record, this.recordMerge(record, sent, onto, pushed));
+          } else
+            answer = await this.sendMerge(record, this.recordMerge(record, sent, pushed, pushed));
+        }
+      } else {
+        if (pending !== undefined) this.forgetMerge(pending);
+        answer = await this.sendMerge(record, this.recordMerge(record, sent, pushed, pushed));
+      }
     } catch (error) {
       if (error instanceof NeonApiError) {
         if (error.code === "base_unrelated")
@@ -2424,7 +2465,7 @@ export class Run {
     }
     const markdown =
       answer.markdown ?? (await this.retry(() => api.pageMarkdown(record.id))).markdown;
-    const revision = answer.markdown_revision ?? answer.revision ?? record.revision;
+    const revision = answer.markdown_revision ?? answer.revision ?? sent.revision;
     const results = answer.results[0];
     this.result.pushed.push({
       pageId: record.id,
@@ -2448,7 +2489,7 @@ export class Run {
       });
     }
     await bases.put(record.id, revision, markdown);
-    if (revision === record.revision) {
+    if (revision === record.revision && revision === sent.revision) {
       // Neon's page is as it was: the note differs in its writing alone, which stays.
       index.putPage({ ...record, stamp: await sha256(text), syncedAt: this.ctx.now() });
       this.notes.set(record.id, { kind: "clean", text });
@@ -2488,6 +2529,71 @@ export class Run {
       record.id,
       merged === note ? { kind: "clean", text: note } : { kind: "dirty", text: merged },
     );
+  }
+
+  /**
+   * A merge written down before it is sent, kept in the state, saved with the next save, until
+   * Neon answers it or refuses it for good.
+   */
+  private recordMerge(
+    record: PageRecord,
+    sent: { base: string; revision: string },
+    markdown: string,
+    from: string,
+  ): MergeRequest {
+    const request: MergeRequest = {
+      kind: "merge",
+      ref: this.ctx.newRef(),
+      pageId: record.id,
+      path: record.path,
+      revision: sent.revision,
+      markdown,
+      from,
+      at: this.ctx.now(),
+    };
+    this.ctx.state.inflight.push(request);
+    return request;
+  }
+
+  private forgetMerge(request: MergeRequest): void {
+    this.ctx.state.inflight = this.ctx.state.inflight.filter((entry) => entry !== request);
+  }
+
+  /**
+   * Sends a merge with its key, on its base: the base given, or the one it was written down
+   * with. An answer, or a refusal for good, settles it; one that may come later keeps it.
+   */
+  private async sendMerge(
+    record: PageRecord,
+    request: MergeRequest,
+    base?: string,
+  ): Promise<EditedPage> {
+    const { api, bases } = this.ctx;
+    const on = base ?? (await bases.get(record.id, request.revision));
+    if (on === null) {
+      this.forgetMerge(request);
+      throw new Error("Its base is gone; the next sync merges it again.");
+    }
+    try {
+      const answer = await this.retry(() =>
+        api.editMarkdown(record.id, {
+          operations: [{ op: "merge", base: on, markdown: request.markdown }],
+          client_ref: request.ref,
+        }),
+      );
+      this.forgetMerge(request);
+      return answer;
+    } catch (error) {
+      if (refused(error)) this.forgetMerge(request);
+      throw error;
+    }
+  }
+
+  /** The page as a merge's answer left it, with its revision; null when it does not tell. */
+  private mergedPage(answer: EditedPage): { markdown: string; revision: string } | null {
+    const revision = answer.markdown_revision ?? answer.revision ?? null;
+    if (answer.markdown === undefined || answer.markdown === null || revision === null) return null;
+    return { markdown: answer.markdown, revision };
   }
 
   /** The note's version goes to the conflicts folder, and Neon's takes its place. */
