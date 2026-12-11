@@ -65,7 +65,14 @@ import {
   type SyncProgress,
   type SyncResult,
 } from "./result";
-import type { AskItem, Inflight, RemotePage, SyncState, WorkspaceRecord } from "./state";
+import type {
+  AskItem,
+  Inflight,
+  LocalEvent,
+  RemotePage,
+  SyncState,
+  WorkspaceRecord,
+} from "./state";
 import {
   byPath,
   type IncomingChange,
@@ -181,6 +188,9 @@ export class Run {
   private readonly unknown = new Set<string>();
   /** Synced pages whose notes were deleted and whose grace passed. */
   private readonly toTrash = new Set<string>();
+  /** Synced pages whose notes were deleted, their grace passed or not, and where from. */
+  private readonly gone = new Set<string>();
+  private readonly deletedFrom = new Map<string, string>();
   /** Markdown read in this sync, by page id. */
   private readonly read = new Map<string, PageMarkdown>();
   /** Pages whose notes moved, or were made, in this sync. */
@@ -520,17 +530,34 @@ export class Run {
     const { state, index, vault } = this.ctx;
     const now = this.ctx.now();
     // Deletes still in their grace stay, for their timers to confirm, and so do those of notes
-    // this sync leaves alone, for the next sync of everything.
+    // this sync leaves alone, or does not push, for the next sync of everything.
     const events = state.events;
     state.events = events.filter(
       (event) =>
         event.kind === "delete" &&
-        (event.confirmed ? !this.inScope(event.path) : now - event.at < this.ctx.grace),
+        (event.confirmed
+          ? !this.inScope(event.path) || !this.pushes
+          : now - event.at < this.ctx.grace),
     );
+    // The pages whose notes were deleted: replayed in order, a note renamed onto a deleted
+    // note's path takes the path, and the deleted note's page stays deleted.
+    const deleteOf = (event: Extract<LocalEvent, { kind: "delete" }>): string | null =>
+      event.pageId ?? index.pageAt(event.path)?.id ?? null;
+    for (const event of events) {
+      if (event.kind !== "delete") continue;
+      const id = deleteOf(event);
+      if (id !== null) {
+        this.gone.add(id);
+        this.deletedFrom.set(id, event.path);
+      }
+    }
     const confirmed = new Set<string>();
     for (const event of events) {
       if (event.kind === "rename") this.applyRename(event.from, event.to);
-      else if (event.confirmed && this.inScope(event.path)) confirmed.add(event.path);
+      else if (event.confirmed && this.inScope(event.path) && this.pushes) {
+        const id = deleteOf(event);
+        if (id !== null) confirmed.add(id);
+      }
     }
 
     const { files } = await walk(vault, this.root);
@@ -561,13 +588,17 @@ export class Run {
       }
     }
     const waiting = new Set(
-      state.events.map((event) => (event.kind === "delete" ? event.path : "")),
+      state.events.flatMap((event) => {
+        if (event.kind !== "delete") return [];
+        const id = deleteOf(event);
+        return id === null ? [] : [id];
+      }),
     );
     for (const record of index.pages()) {
       if (present.has(record.path) || !within(record.path, this.root)) continue;
       if (!this.inScope(record.path)) continue;
-      if (confirmed.has(record.path)) this.toTrash.add(record.id);
-      else if (waiting.has(record.path)) continue;
+      if (confirmed.has(record.id)) this.toTrash.add(record.id);
+      else if (waiting.has(record.id)) continue;
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
     }
     for (const path of unindexed) this.unknown.add(path);
@@ -683,7 +714,16 @@ export class Run {
         continue;
       }
       const holder = index.pageAt(path);
-      if (holder !== null && holder.id !== record.id) continue;
+      if (holder !== null && holder.id !== record.id) {
+        if (!this.gone.has(holder.id)) continue;
+        // The note there was deleted: its page stays deleted, its record aside, and the note
+        // renamed onto its path is the note's own page's.
+        const aside = joinPath(
+          parentOf(holder.path),
+          `${stemOf(holder.path)} (deleted ${holder.id.slice(-8)}).md`,
+        );
+        index.putPage({ ...holder, path: aside, syncedPath: aside });
+      }
       index.putPage({ ...record, path });
     }
     for (const file of index.files()) {
@@ -2046,7 +2086,11 @@ export class Run {
     const changes: LocalChange[] = [];
     for (const record of index.pages()) {
       if (this.toTrash.has(record.id)) {
-        changes.push({ path: record.path, pageId: record.id, kinds: ["deleted"] });
+        changes.push({
+          path: this.deletedFrom.get(record.id) ?? record.path,
+          pageId: record.id,
+          kinds: ["deleted"],
+        });
         continue;
       }
       const note = this.notes.get(record.id);
@@ -2064,14 +2108,16 @@ export class Run {
         ...(placed ? { from: record.syncedPath } : {}),
       });
     }
+    // Deletes a pull leaves for the next push: those in their grace, and those past it.
     for (const event of state.events) {
-      if (event.kind !== "delete" || event.confirmed) continue;
-      const record = index.pageAt(event.path);
+      if (event.kind !== "delete") continue;
+      const pageId = event.pageId ?? index.pageAt(event.path)?.id ?? null;
+      if (pageId !== null && this.toTrash.has(pageId)) continue;
       changes.push({
         path: event.path,
-        pageId: record?.id ?? null,
+        pageId,
         kinds: ["deleted"],
-        pending: true,
+        ...(event.confirmed ? {} : { pending: true }),
       });
     }
     for (const item of state.ask) {

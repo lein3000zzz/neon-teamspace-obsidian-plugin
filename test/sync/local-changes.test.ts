@@ -445,6 +445,56 @@ describe("deletes made in the vault", () => {
     expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`]);
   });
 
+  for (const when of ["within the grace", "after the grace"]) {
+    it(`renames the page of a note renamed onto a deleted note's name, ${when}`, async () => {
+      const { h, a, b } = await twoPages();
+      h.vault.remove(`${GENERAL}/Alpha.md`);
+      h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+      await settle();
+      if (when === "after the grace") {
+        h.timers.advance(DELETE_GRACE);
+        await settle();
+      }
+      await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha.md`);
+      h.engine.noteRenamed(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha.md`);
+      await settle();
+      const alpha = h.neon.textOf(a);
+
+      const first = await h.engine.sync();
+      h.timers.advance(DELETE_GRACE);
+      await settle();
+      const second = await h.engine.sync();
+
+      expect([...first.errors, ...second.errors]).toEqual([]);
+      expect([...first.ask, ...second.ask]).toEqual([]);
+      expect(h.neon.pages.get(b)!.title).toBe("Alpha");
+      expect(h.neon.textOf(b)).toBe("Beta links to [[Alpha]]");
+      expect(h.neon.pages.get(a)!.trashed).toBe(true);
+      expect(h.neon.textOf(a)).toBe(alpha);
+      expect(h.neon.calls.filter((call) => call === `editMarkdown ${a}`)).toEqual([]);
+      expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha.md`]);
+    });
+  }
+
+  it("still cancels a delete when the deleted note is renamed back onto its path", async () => {
+    const { h, a } = await twoPages();
+    const text = h.vault.text(`${GENERAL}/Alpha.md`)!;
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    // It comes back from outside the root folder, where another tool had put it.
+    await h.vault.write("Elsewhere/Alpha.md", text);
+    await h.vault.rename("Elsewhere/Alpha.md", `${GENERAL}/Alpha.md`);
+    h.engine.noteRenamed("Elsewhere/Alpha.md", `${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync();
+
+    expect(h.neon.pages.get(a)!.trashed).toBe(false);
+  });
+
   it("keeps no record of the vault's changes on a device that does not sync", async () => {
     const { h } = await twoPages();
     h.settings.syncs = false;

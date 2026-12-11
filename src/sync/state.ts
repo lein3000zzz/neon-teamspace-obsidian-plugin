@@ -58,8 +58,11 @@ export interface WorkspaceRecord {
 /** What the vault told of a note while the plugin ran, for the next sync. */
 export type LocalEvent =
   | { kind: "rename"; from: string; to: string; at: number }
-  /** A note deleted; `confirmed` once its grace passed with no undo or recreate. */
-  | { kind: "delete"; path: string; at: number; confirmed: boolean };
+  /**
+   * A synced note deleted; `confirmed` once its grace passed with no undo or recreate. Its page
+   * is named, so another note renamed onto its path later is not taken for it.
+   */
+  | { kind: "delete"; path: string; pageId?: string; at: number; confirmed: boolean };
 
 /**
  * A request that makes something, written down before it is sent, with the key that makes it

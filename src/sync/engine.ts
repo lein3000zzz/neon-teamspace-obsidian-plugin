@@ -13,7 +13,7 @@ import type { NeonClient } from "../api/client";
 import { NeonApiError } from "../api/errors";
 import { DIALECTS, dialectOf, type Dialect, type LineBreaks } from "../codec";
 import { sha256 } from "./hash";
-import { MemoryIndex, type BaseStore } from "./index-store";
+import { MemoryIndex, type BaseStore, type PageRecord } from "./index-store";
 import type { LinkResolver } from "./links";
 import { OwnOps } from "./own-ops";
 import { pullNote } from "./notes";
@@ -30,6 +30,7 @@ import {
   emptyState,
   keepConflicts,
   type AskItem,
+  type LocalEvent,
   type StateStore,
   type StoredConflict,
   type SyncState,
@@ -416,16 +417,46 @@ export class SyncEngine {
     return this.index.files().some((file) => within(file.path, path));
   }
 
+  /**
+   * Where each synced note is now, by page id: the index's paths, with the renames and deletes
+   * written down since the last sync applied in order. A deleted note has none.
+   */
+  private currentPaths(): Map<string, string> {
+    const paths = new Map(this.index.pages().map((record) => [record.id, record.path]));
+    for (const event of this.state!.events) {
+      if (event.kind === "rename") {
+        for (const [id, path] of paths)
+          if (within(path, event.from))
+            paths.set(id, `${event.to}${path.slice(event.from.length)}`);
+      } else if (event.pageId !== undefined) paths.delete(event.pageId);
+    }
+    return paths;
+  }
+
   /** The vault renamed or moved a file or folder. */
   noteRenamed(from: string, to: string): void {
     if (this.own.isRename(from, to)) return;
-    void this.record(() => {
+    void this.record(async () => {
       if (!this.concerns(from) && !this.concerns(to)) return;
       const state = this.state!;
+      // A synced note renamed onto a deleted note's path is that note's page, not the deleted
+      // one's, whose delete stands.
+      const synced = [...this.currentPaths().values()].some((path) => within(path, from));
       state.events.push({ kind: "rename", from, to, at: this.now() });
-      // A note put back where it was deleted from is no delete.
-      this.cancelDelete(to);
+      if (synced) return;
+      // The deleted note itself put back where it was deleted from is no delete.
+      const text = await this.options.vault.read(to);
+      if (text === null) return;
+      const stamp = await sha256(text);
+      this.cancelDelete((event) => event.path === to && this.deletedRecord(event)?.stamp === stamp);
     });
+  }
+
+  /** The record of the note a delete event is of. */
+  private deletedRecord(event: Extract<LocalEvent, { kind: "delete" }>): PageRecord | null {
+    return event.pageId !== undefined
+      ? this.index.page(event.pageId)
+      : this.index.pageAt(event.path);
   }
 
   /**
@@ -436,12 +467,16 @@ export class SyncEngine {
     if (this.own.isDelete(path)) return;
     void this.record(() => {
       const state = this.state!;
-      const notes = this.index
-        .pages()
-        .filter((record) => record.path === path || within(record.path, path));
-      for (const record of notes) {
-        state.events.push({ kind: "delete", path: record.path, at: this.now(), confirmed: false });
-        this.armDelete(record.path);
+      for (const [pageId, current] of this.currentPaths()) {
+        if (!within(current, path)) continue;
+        state.events.push({
+          kind: "delete",
+          path: current,
+          pageId,
+          at: this.now(),
+          confirmed: false,
+        });
+        this.armDelete(pageId);
       }
     });
   }
@@ -450,7 +485,7 @@ export class SyncEngine {
   noteCreated(path: string): void {
     if (this.own.isCreate(path)) return;
     void this.record(async () => {
-      if (this.cancelDelete(path)) return;
+      if (this.cancelDelete((event) => event.path === path)) return;
       if (!isNote(path)) return;
       // A note deleted elsewhere and made here with the same text: a move from outside Obsidian.
       const pending = this.state!.events.filter(
@@ -462,8 +497,8 @@ export class SyncEngine {
       const stamp = await sha256(text);
       for (const event of pending) {
         if (event.kind !== "delete") continue;
-        if (this.index.pageAt(event.path)?.stamp !== stamp) continue;
-        this.cancelDelete(event.path);
+        if (this.deletedRecord(event)?.stamp !== stamp) continue;
+        this.cancelDelete((other) => other === event);
         this.state!.events.push({ kind: "rename", from: event.path, to: path, at: this.now() });
         return;
       }
@@ -479,33 +514,41 @@ export class SyncEngine {
     if (JSON.stringify(this.state!.events) !== before) await this.save();
   }
 
-  private armDelete(path: string): void {
-    const previous = this.timers.get(path);
+  /** Confirms the deletes of a page's note once the grace passes. */
+  private armDelete(pageId: string): void {
+    const previous = this.timers.get(pageId);
     if (previous !== undefined) this.options.timers.clearTimeout(previous);
     const id = this.options.timers.setTimeout(() => {
-      this.timers.delete(path);
+      this.timers.delete(pageId);
       void this.record(() => {
         for (const event of this.state!.events) {
-          if (event.kind === "delete" && event.path === path) event.confirmed = true;
+          if (event.kind === "delete" && event.pageId === pageId) event.confirmed = true;
         }
       });
     }, this.options.deleteGrace ?? DELETE_GRACE);
-    this.timers.set(path, id);
+    this.timers.set(pageId, id);
   }
 
-  /** Cancels a delete not yet confirmed; whether there was one. */
-  private cancelDelete(path: string): boolean {
+  /** Cancels the deletes not yet confirmed that `match` picks; whether there was one. */
+  private cancelDelete(
+    match: (event: Extract<LocalEvent, { kind: "delete" }>) => boolean,
+  ): boolean {
     const state = this.state!;
-    const before = state.events.length;
-    state.events = state.events.filter(
-      (event) => !(event.kind === "delete" && event.path === path && !event.confirmed),
+    const cancelled = state.events.filter(
+      (event): event is Extract<LocalEvent, { kind: "delete" }> =>
+        event.kind === "delete" && !event.confirmed && match(event),
     );
-    const timer = this.timers.get(path);
-    if (timer !== undefined) {
-      this.options.timers.clearTimeout(timer);
-      this.timers.delete(path);
+    if (cancelled.length === 0) return false;
+    state.events = state.events.filter((event) => !cancelled.includes(event as never));
+    for (const event of cancelled) {
+      const key = event.pageId ?? event.path;
+      const timer = this.timers.get(key);
+      if (timer !== undefined) {
+        this.options.timers.clearTimeout(timer);
+        this.timers.delete(key);
+      }
     }
-    return state.events.length !== before;
+    return true;
   }
 
   /** Stops the timers, as the plugin unloads. A delete not yet confirmed asks at the next sync. */
@@ -586,7 +629,11 @@ export class SyncEngine {
           syncedPath: record.path,
         });
         state.events = state.events.filter(
-          (event) => !(event.kind === "delete" && event.path === record.path),
+          (event) =>
+            !(
+              event.kind === "delete" &&
+              (event.pageId === undefined ? event.path === record.path : event.pageId === record.id)
+            ),
         );
       }
     } else if (choice === "unlink") {
