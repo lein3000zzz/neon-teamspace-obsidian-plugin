@@ -39,6 +39,7 @@ import { stripBlockIds, type Dialect, type LineBreaks } from "../codec";
 import { fileKind, fileRefs, nameWithExtension } from "./attachments";
 import type { SyncApi, SyncSettings } from "./engine";
 import { sha256 } from "./hash";
+import { alike } from "./likeness";
 import type { BaseStore, MemoryIndex, PageRecord, ParentKey } from "./index-store";
 import type { LinkResolver } from "./links";
 import { pullNote, pushNote, sameAsBase, type NoteCodec } from "./notes";
@@ -636,12 +637,29 @@ export class Run {
     const present = new Set(files);
     // A note deleted, and a file at its path now with another text, as one renamed onto it
     // while Obsidian was closed: the file is another note, and the deleted note's record leaves
-    // it the path. One with the deleted note's text is the note put back.
-    for (const id of this.gone) {
+    // it the path. One with the deleted note's text, or that reads as it edited, is the note
+    // put back, whose page stays; unless it is the very text of another note gone from its path.
+    const elsewhere = new Set(
+      index
+        .pages()
+        .filter((record) => !present.has(record.path) && !this.gone.has(record.id))
+        .map((record) => record.stamp),
+    );
+    for (const id of [...this.gone]) {
       const record = index.page(id);
       if (record === null || !present.has(record.path)) continue;
       const text = await vault.read(record.path);
-      if (text !== null && (await sha256(text)) !== record.stamp) this.stepAside(record);
+      if (text === null) continue;
+      const stamp = await sha256(text);
+      if (stamp === record.stamp) continue;
+      const base = await this.ctx.bases.get(record.id, record.revision);
+      if (!elsewhere.has(stamp) && base !== null && alike(base, text)) {
+        this.gone.delete(id);
+        confirmed.delete(id);
+        this.deletedFrom.delete(id);
+        continue;
+      }
+      this.stepAside(record);
     }
     // A note the person put back settles the question about it.
     state.ask = state.ask.filter(
@@ -2435,7 +2453,8 @@ export class Run {
     for (const event of deletes) {
       if (event.kind !== "delete") continue;
       const pageId = event.pageId ?? index.pageAt(event.path)?.id ?? null;
-      if (pageId !== null && this.toTrash.has(pageId)) continue;
+      // Trashed at the next sync, or put back since: listed as such above.
+      if (pageId !== null && (this.toTrash.has(pageId) || !this.gone.has(pageId))) continue;
       const asks =
         pageId !== null && this.subPages(pageId) > 0
           ? "sub-pages"

@@ -220,4 +220,31 @@ describe("a note made just after one was deleted", () => {
     expect(h.neon.pages.get(alpha)!.trashed).toBe(false);
     expect(h.neon.textOf(alpha)).toContain("More");
   });
+
+  it("is the note put back, edited, after its delete's grace, as the panel says", async () => {
+    const h = harness();
+    const one = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "Words of one");
+    await h.engine.sync();
+    h.engine.own.clear();
+    const text = `${h.vault.text(`${GENERAL}/One.md`)!.trimEnd()}\n\nAn edit not yet synced\n`;
+    await h.vault.write(`${GENERAL}/One.md`, text);
+    h.vault.remove(`${GENERAL}/One.md`);
+    h.engine.noteDeleted(`${GENERAL}/One.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE + 5_000);
+    await settle();
+    await h.vault.write(`${GENERAL}/One.md`, text);
+    h.engine.noteCreated(`${GENERAL}/One.md`);
+    await settle();
+
+    const { changes } = await h.engine.localChanges();
+    expect(changes).toEqual([
+      expect.objectContaining({ path: `${GENERAL}/One.md`, kinds: ["changed"] }),
+    ]);
+    await h.engine.sync();
+
+    expect(h.neon.pages.get(one)!.trashed).toBe(false);
+    expect(h.neon.textOf(one)).toContain("An edit not yet synced");
+    expect(h.neon.count("createPage")).toBe(0);
+  });
 });
