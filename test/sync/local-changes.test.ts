@@ -505,6 +505,29 @@ describe("deletes made in the vault", () => {
     expect(next.ask).toEqual([]);
   });
 
+  it("takes a note renamed onto a deleted note's path while Obsidian was closed for its own", async () => {
+    const { h, a, b } = await twoPages();
+    const alpha = h.neon.textOf(a);
+    // Beta is renamed with no event, then Alpha deleted, and Beta renamed onto Alpha's name.
+    await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Elsewhere.md`);
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    await h.vault.rename(`${GENERAL}/Elsewhere.md`, `${GENERAL}/Alpha.md`);
+    h.engine.noteRenamed(`${GENERAL}/Elsewhere.md`, `${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([]);
+    expect(h.neon.textOf(a)).toBe(alpha);
+    expect(h.neon.calls).not.toContain(`editMarkdown ${a}`);
+    expect(h.neon.pages.get(a)!.trashed).toBe(true);
+    expect(h.neon.pages.get(b)!.title).toBe("Alpha");
+  });
+
   it("still cancels a delete when the deleted note is renamed back onto its path", async () => {
     const { h, a } = await twoPages();
     const text = h.vault.text(`${GENERAL}/Alpha.md`)!;

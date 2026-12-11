@@ -615,6 +615,15 @@ export class Run {
 
     const { files } = await walk(vault, this.root);
     const present = new Set(files);
+    // A note deleted, and a file at its path now with another text, as one renamed onto it
+    // while Obsidian was closed: the file is another note, and the deleted note's record leaves
+    // it the path. One with the deleted note's text is the note put back.
+    for (const id of this.gone) {
+      const record = index.page(id);
+      if (record === null || !present.has(record.path)) continue;
+      const text = await vault.read(record.path);
+      if (text !== null && (await sha256(text)) !== record.stamp) this.stepAside(record);
+    }
     // A note the person put back settles the question about it.
     state.ask = state.ask.filter(
       (item) => item.kind === "moved-out" || item.kind === "unmatched" || !present.has(item.path),
@@ -801,6 +810,15 @@ export class Run {
     return { kind: "dirty", text };
   }
 
+  /** A deleted note's record leaves its path to whatever note is there now. */
+  private stepAside(record: PageRecord): void {
+    const aside = joinPath(
+      parentOf(record.path),
+      `${stemOf(record.path)} (deleted ${record.id.slice(-8)}).md`,
+    );
+    this.ctx.index.putPage({ ...record, path: aside, syncedPath: aside });
+  }
+
   /**
    * Applies a rename or move the vault told of, of a note or a folder of them; `ours` for one
    * the sync made itself.
@@ -851,13 +869,9 @@ export class Run {
       const holder = index.pageAt(path);
       if (holder !== null && holder.id !== record.id) {
         if (!this.gone.has(holder.id)) continue;
-        // The note there was deleted: its page stays deleted, its record aside, and the note
-        // renamed onto its path is the note's own page's.
-        const aside = joinPath(
-          parentOf(holder.path),
-          `${stemOf(holder.path)} (deleted ${holder.id.slice(-8)}).md`,
-        );
-        index.putPage({ ...holder, path: aside, syncedPath: aside });
+        // The note there was deleted: its page stays deleted, and the note renamed onto its
+        // path is the note's own page's.
+        this.stepAside(holder);
       }
       index.putPage({ ...record, path });
     }
