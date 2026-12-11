@@ -872,6 +872,17 @@ export class SyncEngine {
     event: Extract<LocalEvent, { kind: "delete" }>,
     text: string,
   ): Promise<boolean> {
+    if (event.create === true) {
+      // A note whose create waits for an answer: what the create sent.
+      const request = this.state!.inflight.find(
+        (entry) => entry.kind === "create" && entry.path === event.path,
+      );
+      return (
+        request?.kind === "create" &&
+        request.markdown.trim() !== "" &&
+        alike(request.markdown, text)
+      );
+    }
     const record = this.deletedRecord(event);
     if (record === null) return false;
     const base = await this.options.bases.get(record.id, record.revision).catch(() => null);

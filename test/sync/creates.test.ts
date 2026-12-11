@@ -308,6 +308,29 @@ describe("a create whose note went before its answer came", () => {
     expect(await h.engine.askList()).toEqual([]);
   });
 
+  it("follows the note moved outside Obsidian, which tells of a delete and a create", async () => {
+    const h = await lostCreate();
+    const made = titled(h, "New")[0]!.id;
+    h.engine.own.clear();
+    await h.vault.rename(`${GENERAL}/New.md`, `${GENERAL}/Elsewhere.md`);
+    h.engine.noteDeleted(`${GENERAL}/New.md`);
+    h.engine.noteCreated(`${GENERAL}/Elsewhere.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync();
+    const again = await h.engine.sync();
+
+    const live = [...h.neon.pages.values()].filter((page) => !page.trashed);
+    expect(live.map((page) => page.title).sort()).toEqual(["Elsewhere", "Existing"]);
+    // The page the create made is the note's, renamed, not trashed for a new one.
+    expect(h.neon.pages.get(made)!.trashed).toBe(false);
+    expect(h.neon.pages.size).toBe(2);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Elsewhere.md`, `${GENERAL}/Existing.md`]);
+    expect(again.pulled).toEqual([]);
+  });
+
   it("asks about the page it made when the note is gone, and no note can only be it", async () => {
     const h = await lostCreate();
     h.restart();
