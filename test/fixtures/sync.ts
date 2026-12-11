@@ -67,7 +67,13 @@ export interface Harness {
 
 /** A workspace, Acme, with a teamspace, General, and an engine to sync it into `Neon`. */
 export function harness(
-  options: { neon?: FakeNeon; vault?: MemoryVault; device?: string } = {},
+  options: {
+    neon?: FakeNeon;
+    vault?: MemoryVault;
+    device?: string;
+    /** The vault's `data.json`, which a sync tool carries between devices, for its sync mark. */
+    shared?: { mark: string | null };
+  } = {},
 ): Harness {
   const neon = options.neon ?? new FakeNeon();
   const workspace = neon.workspaceList[0]?.id ?? neon.addWorkspace("Acme");
@@ -113,6 +119,17 @@ export function harness(
         return `ref-${refs}`;
       },
       sleep: () => Promise.resolve(),
+      ...(options.shared === undefined
+        ? {}
+        : {
+            mark: {
+              read: () => options.shared!.mark,
+              write: (mark: string) => {
+                if (!dead) options.shared!.mark = mark;
+                return Promise.resolve();
+              },
+            },
+          }),
     });
   const result: Harness = {
     neon,

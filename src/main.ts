@@ -297,6 +297,10 @@ export default class NeonTeamspacePlugin extends Plugin {
       confirmFirstSync: (plan) => confirmFirstSync(this.app, plan),
       onProgress: (progress) => this.ui?.progress(progress),
       timers,
+      mark: {
+        read: () => this.store.settings.syncMark,
+        write: (mark) => this.store.setSyncMark(mark),
+      },
     });
   }
 

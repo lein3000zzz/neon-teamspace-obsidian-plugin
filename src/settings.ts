@@ -29,6 +29,11 @@ export interface NeonSettings {
   connectedFolder: string | null;
   /** The server it was connected for; another server's pages need an empty folder again. */
   connectedServer: string | null;
+  /**
+   * The mark the last sync of everything left, on whichever device: a device whose own last
+   * mark is another knows the vault was synced elsewhere since, and takes it in afresh.
+   */
+  syncMark: string | null;
 }
 
 /**
@@ -60,6 +65,7 @@ export const DEFAULT_SETTINGS: NeonSettings = {
   attachmentsFolder: "_attachments",
   connectedFolder: null,
   connectedServer: null,
+  syncMark: null,
 };
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -157,6 +163,7 @@ export function loadSettings(data: unknown): NeonSettings {
         : connectedFolder === null
           ? null
           : serverUrl,
+    syncMark: typeof saved.syncMark === "string" ? saved.syncMark : null,
   };
 }
 

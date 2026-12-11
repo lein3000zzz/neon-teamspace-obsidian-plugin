@@ -206,6 +206,8 @@ export interface SyncState {
   conflicts: StoredConflict[];
   /** When the notes deleted in the last minute were, to tell more than three at once. */
   recentDeletes?: number[];
+  /** The mark this device's last sync of everything left, for every device of the vault. */
+  mark?: string;
 }
 
 /** An empty state for a server, a person and a root folder. */

@@ -34,6 +34,7 @@ describe("loadSettings", () => {
       attachmentsFolder: "files",
       connectedFolder: "Team",
       connectedServer: "https://other.example.com",
+      syncMark: "m1",
       unknown: true,
     });
     expect(settings).toEqual({
@@ -46,6 +47,7 @@ describe("loadSettings", () => {
       attachmentsFolder: "files",
       connectedFolder: "Team",
       connectedServer: "https://other.example.com",
+      syncMark: "m1",
     });
   });
 

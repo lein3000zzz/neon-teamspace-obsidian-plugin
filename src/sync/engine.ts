@@ -110,6 +110,17 @@ export interface EngineOptions {
   sleep?: (ms: number) => Promise<void>;
   /** How long a deleted note waits for an undo or a recreate before its page is trashed. */
   deleteGrace?: number;
+  /**
+   * The mark of the last sync of everything, which every device of the vault shares through
+   * its `data.json`: one this device did not leave tells that another synced the vault since.
+   */
+  mark?: SyncMark;
+}
+
+/** The mark a sync of everything leaves where every device of the vault reads it. */
+export interface SyncMark {
+  read(): string | null;
+  write(mark: string): Promise<void>;
 }
 
 /** The ten seconds a live delete waits. */
@@ -350,17 +361,24 @@ export class SyncEngine {
     }
     this.dialect = dialect;
     let state = this.state!;
+    // Another device synced the vault since this one last did, through a tool that carries the
+    // vault: what this device knows of the notes is out of date, and it takes the folder in
+    // afresh, as a device's first sync does, sending nothing until then.
+    const shared = this.options.mark?.read() ?? null;
+    const another = state.lastSync !== null && shared !== null && shared !== state.mark;
     if (
+      another ||
       state.server !== settings.server ||
       state.person !== person ||
       state.root !== settings.root
     ) {
-      // Another server, person or folder: this device starts over, its events with it.
+      // Another server, person, folder or device: this device starts over, its events with it.
       const fresh = emptyState(settings.server, person, settings.root);
       fresh.events = state.server === "" ? state.events : [];
       state = fresh;
       this.state = state;
       this.index = new MemoryIndex();
+      this.paths = null;
     }
     if (scope !== null && state.lastSync === null)
       return stop("Sync everything once before syncing some notes alone.");
@@ -406,7 +424,11 @@ export class SyncEngine {
     this.looks.clear();
     state.dialect = dialect;
     state.conflicts = keepConflicts(state.conflicts, done.conflicts, this.now());
+    // A sync of everything leaves its mark, for another device to tell it synced since.
+    const marked = scope === null && done.ran && state.lastSync !== null && this.options.mark;
+    if (marked) state.mark = randomRef();
     await this.save();
+    if (marked && state.mark !== undefined) await this.options.mark!.write(state.mark);
     return done;
   }
 

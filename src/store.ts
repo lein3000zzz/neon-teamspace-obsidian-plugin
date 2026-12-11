@@ -80,6 +80,12 @@ export class PluginStore {
     this.storage.saveLocal(DEVICE_KEY, this.device);
   }
 
+  /** Keeps the mark a sync of everything left, where the vault's other devices read it. */
+  async setSyncMark(mark: string): Promise<void> {
+    this.settings.syncMark = mark;
+    await this.save();
+  }
+
   /** Points the vault at another server, whose workspaces are to be chosen again. */
   async setServer(url: string): Promise<void> {
     if (url === this.settings.serverUrl) return;

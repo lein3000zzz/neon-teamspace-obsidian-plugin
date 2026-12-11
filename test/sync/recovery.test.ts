@@ -397,6 +397,39 @@ describe("a device whose index is gone", () => {
   });
 });
 
+describe("syncing switched back to a device that synced the vault before", () => {
+  for (const renamed of [true, false]) {
+    it(`takes the folder in afresh, as the other device left it${renamed ? ", a page renamed" : ""}`, async () => {
+      const neon = new FakeNeon();
+      const shared = { mark: null as string | null };
+      const a = harness({ neon, shared, device: "device-a" });
+      const p = neon.addPage(a.workspace, { teamspace_id: a.teamspace }, "P", "Alpha");
+      await a.engine.sync();
+      a.settings.syncs = false;
+      // Another tool carries the vault; the other device syncs it now.
+      const b = harness({ neon, vault: a.vault, shared, device: "device-b" });
+      await b.engine.sync();
+      if (renamed) neon.rename(p, "Q");
+      neon.edit(p, "Beta");
+      await b.engine.sync();
+      const path = `${GENERAL}/${renamed ? "Q" : "P"}.md`;
+      expect(a.vault.text(path)).toBe("Beta\n");
+      b.settings.syncs = false;
+      neon.edit(p, "Gamma");
+      a.settings.syncs = true;
+
+      const result = await a.engine.sync();
+
+      expect(neon.count("createPage")).toBe(0);
+      expect(neon.textOf(p)).toBe("Gamma");
+      expect([...neon.pages.values()].filter((page) => !page.trashed)).toHaveLength(1);
+      expect(result.ask).toEqual([]);
+      expect(a.vault.text(path)).toBe("Gamma\n");
+      expect(a.plans).toHaveLength(2);
+    });
+  }
+});
+
 describe("a note a device with no index could not match", () => {
   for (const answer of [null, "keep"] as const) {
     it(`stays unmatched when renamed with no event${answer === null ? "" : ", left out of Neon"}`, async () => {
