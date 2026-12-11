@@ -125,6 +125,27 @@ describe("the panel", () => {
     expect(root.button("Pull from Neon").disabled).toBe(false);
   });
 
+  it("keeps its live region across drawings, and reads out a new phase, not each step", () => {
+    const root = new FakeElement("div");
+    const { actions } = recorder();
+    const view: PanelView = { id: "p", collapsed: new Set(), redraw: () => undefined };
+    const running = (done: number, phase: "pull" | "push" = "pull"): PanelState => ({
+      ...initialState(),
+      running: { mode: "sync", scope: null },
+      progress: { phase, done, total: 5 },
+    });
+    const status = renderPanel(asElement(root), running(1), view, actions, NOW);
+    const [words, count] = (status as unknown as FakeElement).children;
+    expect(count!.getAttribute("aria-hidden")).toBe("true");
+
+    expect(renderPanel(asElement(root), running(2), view, actions, NOW)).toBe(status);
+    expect((status as unknown as FakeElement).children[0]).toBe(words);
+    expect(words!.textContent).toBe("Syncing: reading pages");
+    expect(count!.textContent).toBe(" 2 of 5");
+    renderPanel(asElement(root), running(1, "push"), view, actions, NOW);
+    expect(words!.textContent).toBe("Syncing: sending");
+  });
+
   it("tells what runs in a live region", () => {
     const { status } = draw({
       running: { mode: "pull", scope: null },

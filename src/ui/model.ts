@@ -34,23 +34,34 @@ export function when(at: number, now: number): string {
     : `${day} ${date.getFullYear()}`;
 }
 
-/** What a sync is doing, as it runs. */
-export function progressText(mode: SyncMode, progress: SyncProgress | null): string {
+/**
+ * What a sync is doing, as it runs, in three parts: the words, how far it is, which changes at
+ * every step and is not read out, and the ellipsis.
+ */
+export function progressParts(
+  mode: SyncMode,
+  progress: SyncProgress | null,
+): [string, string, string] {
   const start = mode === "pull" ? "Pulling" : mode === "push" ? "Pushing" : "Syncing";
-  if (progress === null) return `${start}…`;
+  if (progress === null) return [start, "", "…"];
   const counted = progress.total > 1 ? ` ${progress.done} of ${progress.total}` : "";
   switch (progress.phase) {
     case "list":
-      return `${start}: listing Neon's pages${counted}…`;
+      return [`${start}: listing Neon's pages`, counted, "…"];
     case "scan":
-      return `${start}: reading the vault…`;
+      return [`${start}: reading the vault`, "", "…"];
     case "pull":
-      return `${start}: reading pages${counted}…`;
+      return [`${start}: reading pages`, counted, "…"];
     case "push":
-      return `${start}: sending${counted}…`;
+      return [`${start}: sending`, counted, "…"];
     case "done":
-      return `${start}: finishing…`;
+      return [`${start}: finishing`, "", "…"];
   }
+}
+
+/** What a sync is doing, as it runs. */
+export function progressText(mode: SyncMode, progress: SyncProgress | null): string {
+  return progressParts(mode, progress).join("");
 }
 
 /** How many things wait for the person: questions, and conflicts not yet dismissed. */
@@ -83,6 +94,12 @@ export function statusText(state: PanelState, now: number): { text: string; labe
     text: `Neon: synced ${at}${extra}`,
     label: `Last synced with Neon at ${at}.${waiting > 0 ? ` ${count(waiting, "thing waits", "things wait")} for you in the Neon panel.` : ""}`,
   };
+}
+
+/** The line at the top of the panel in the parts `progressParts` gives. */
+export function panelStatusParts(state: PanelState, now: number): [string, string, string] {
+  if (state.running !== null) return progressParts(state.running.mode, state.progress);
+  return [panelStatus(state, now), "", ""];
 }
 
 /** The line at the top of the panel: what runs, or when the last sync was. */

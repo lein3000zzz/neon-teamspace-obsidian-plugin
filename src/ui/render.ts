@@ -19,7 +19,7 @@ import {
   incomingWord,
   localDetail,
   localWord,
-  panelStatus,
+  panelStatusParts,
   splitPath,
   statusText,
   when,
@@ -106,12 +106,28 @@ export function renderPanel(
     element.setAttr("data-neon-key", id);
     elements.set(id, element);
   };
-  root.empty();
-  root.addClass("neon-teamspace-panel");
+  // The toolbar and the sections are drawn anew; the line telling what a sync does stays the
+  // same element, a live region a screen reader keeps hearing.
+  let parts = layouts.get(root);
+  if (parts === undefined) {
+    root.empty();
+    root.addClass("neon-teamspace-panel");
+    const top = root.createDiv();
+    const line = root.createDiv({
+      cls: "neon-teamspace-status",
+      attr: { role: "status", "aria-live": "polite" },
+    });
+    const body = root.createDiv();
+    parts = { top, status: line, body };
+    layouts.set(root, parts);
+  }
+  parts.top.empty();
+  parts.body.empty();
+  const { top, body } = parts;
 
   const busy = state.running !== null;
   const blocked = state.blocker !== null;
-  const header = root.createDiv({ cls: "nav-header" });
+  const header = top.createDiv({ cls: "nav-header" });
   const toolbar = header.createDiv({
     cls: "nav-buttons-container",
     attr: { role: "toolbar", "aria-label": "Sync with Neon" },
@@ -158,28 +174,24 @@ export function renderPanel(
     tool,
   );
 
-  const status = root.createDiv({
-    cls: "neon-teamspace-status",
-    text: panelStatus(state, now),
-    attr: { role: "status", "aria-live": "polite" },
-  });
-  status.toggleClass("neon-teamspace-busy", busy);
+  const status = parts.status;
+  renderStatus(status, state, now);
 
   if (state.ask.length > 0) {
-    section(root, view, key, "ask", "Questions", state.ask.length, (body) =>
+    section(body, view, key, "ask", "Questions", state.ask.length, (body) =>
       questions(body, state, actions, key),
     );
   }
   if (state.conflicts.length > 0) {
-    section(root, view, key, "conflicts", "Conflicts", state.conflicts.length, (body) =>
+    section(body, view, key, "conflicts", "Conflicts", state.conflicts.length, (body) =>
       conflicts(body, state.conflicts, busy, actions, key),
     );
   }
-  section(root, view, key, "local", "Local changes", state.local?.changes.length ?? null, (body) =>
+  section(body, view, key, "local", "Local changes", state.local?.changes.length ?? null, (body) =>
     local(body, state, actions, key),
   );
   section(
-    root,
+    body,
     view,
     key,
     "incoming",
@@ -189,7 +201,7 @@ export function renderPanel(
   );
   const problems = state.last?.result.errors ?? [];
   if (problems.length > 0 && state.last!.result.ran) {
-    section(root, view, key, "problems", "Problems in the last sync", problems.length, (body) => {
+    section(body, view, key, "problems", "Problems in the last sync", problems.length, (body) => {
       const list = body.createEl("ul", { cls: "neon-teamspace-list" });
       for (const [index, problem] of problems.slice(0, ROW_LIMIT).entries()) {
         const item = list.createEl("li", { cls: "neon-teamspace-row" });
@@ -213,9 +225,33 @@ export function renderPanel(
   return status;
 }
 
-/** Updates the line that tells what a sync does, as it runs. */
+/** The parts of each panel drawn, by the element it is drawn in. */
+const layouts = new WeakMap<
+  HTMLElement,
+  { top: HTMLElement; status: HTMLElement; body: HTMLElement }
+>();
+/** The parts of each status line: its words, how far it is, which is not read out, the rest. */
+const statusParts = new WeakMap<HTMLElement, HTMLElement[]>();
+
+/**
+ * Updates the line that tells what a sync does, part by part, only where a part changed: a
+ * screen reader hears a new phase, and not each step's count.
+ */
 export function renderStatus(status: HTMLElement, state: PanelState, now: number): void {
-  status.setText(panelStatus(state, now));
+  let spans = statusParts.get(status);
+  if (spans === undefined) {
+    status.empty();
+    spans = [
+      status.createSpan(),
+      status.createSpan({ attr: { "aria-hidden": "true" } }),
+      status.createSpan(),
+    ];
+    statusParts.set(status, spans);
+  }
+  const texts = panelStatusParts(state, now);
+  for (const [index, span] of spans.entries()) {
+    if (span.textContent !== texts[index]) span.setText(texts[index]!);
+  }
   status.toggleClass("neon-teamspace-busy", state.running !== null);
 }
 
