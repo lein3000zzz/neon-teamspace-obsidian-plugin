@@ -70,8 +70,10 @@ export type Inflight =
   | {
       kind: "create";
       ref: string;
-      /** The note it is made from. */
+      /** The note it is made from, where it is now. */
       path: string;
+      /** Where the note was when the request was written down, once the person moved it since. */
+      origin?: string;
       workspaceId: string;
       place: Place;
       title: string;

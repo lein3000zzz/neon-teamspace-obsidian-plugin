@@ -34,7 +34,7 @@
  */
 
 import { NeonApiError } from "../api/errors";
-import type { PageMarkdown, Place } from "../api/types";
+import type { Page, PageMarkdown, Place } from "../api/types";
 import type { Dialect, LineBreaks } from "../codec";
 import { fileKind, fileRefs, nameWithExtension } from "./attachments";
 import type { SyncApi, SyncSettings } from "./engine";
@@ -98,6 +98,9 @@ export interface RunContext {
   /** The notes and folders to sync, or null for everything. */
   scope: readonly string[] | null;
 }
+
+/** A create written down before it is sent. */
+type CreateRequest = Extract<Inflight, { kind: "create" }>;
 
 /** How a synced note stands against its base. */
 type NoteState =
@@ -624,8 +627,11 @@ export class Run {
     return { kind: "dirty", text };
   }
 
-  /** Applies a rename or move the vault told of, of a note or a folder of them. */
-  private applyRename(from: string, to: string): void {
+  /**
+   * Applies a rename or move the vault told of, of a note or a folder of them; `ours` for one
+   * the sync made itself.
+   */
+  private applyRename(from: string, to: string, ours = false): void {
     const { index, state } = this.ctx;
     const moves: Array<[PageRecord, string]> = [];
     for (const record of index.pages()) {
@@ -650,6 +656,27 @@ export class Run {
       else if (within(file.path, from))
         index.putFile({ ...file, path: `${to}${file.path.slice(from.length)}` });
     }
+    this.moveInflight(from, to, ours);
+  }
+
+  /**
+   * Requests written down and not yet answered follow their note or file. A move the person
+   * made keeps where a create's note was, to send as a rename or move once the page is made;
+   * one the sync made is Neon's, and moves that too.
+   */
+  private moveInflight(from: string, to: string, ours: boolean): void {
+    const { state } = this.ctx;
+    const moved = (path: string): string | null =>
+      within(path, from) ? `${to}${path.slice(from.length)}` : null;
+    for (const entry of state.inflight) {
+      const path = moved(entry.path);
+      if (path === null) continue;
+      if (entry.kind === "create") {
+        if (!ours) entry.origin ??= entry.path;
+        else if (entry.origin !== undefined) entry.origin = moved(entry.origin) ?? entry.origin;
+      }
+      entry.path = path;
+    }
   }
 
   // Pulling and pushing a workspace.
@@ -672,6 +699,11 @@ export class Run {
         await this.trashNote(record, remote === undefined ? "gone" : "trashed");
       }
     }
+
+    // Creates a sync before sent without an answer: their pages, made or not, bind to their
+    // notes first, so none is pulled as a second note. Those still waiting hold their pages back.
+    if (this.pushes && !fresh) await this.settleCreates(workspace);
+    const held = this.heldBack(workspace);
 
     // Renames and moves, both ways: a title and a place each go the way they changed, and
     // where both sides changed one apart, Neon's stands.
@@ -759,7 +791,7 @@ export class Run {
     }
 
     // New pages whose notes are here already: another device's, or this device's before its index.
-    if (this.pulls) await this.adopt(workspace, keep, fresh);
+    if (this.pulls) await this.adopt(workspace, keep, fresh, held);
 
     if (this.pulls) {
       const laid = layout({
@@ -774,6 +806,7 @@ export class Run {
       // The pages this sync pulls: those whose notes are in what it syncs, or that it would put
       // there; every page in a sync of everything.
       const picked = (id: string): boolean => {
+        if (held.has(id)) return false;
         if (this.scope === null) return true;
         const record = index.page(id);
         return (record !== null && this.recordInScope(record)) || this.inScope(laid.notes.get(id));
@@ -838,7 +871,7 @@ export class Run {
       if (!(await this.ctx.vault.exists(from)) || (await this.ctx.vault.exists(to))) continue;
       this.ctx.own.rename(from, to);
       await this.ctx.vault.rename(from, to);
-      this.applyRename(from, to);
+      this.applyRename(from, to, true);
       for (const record of this.ctx.index.pages()) {
         if (within(record.path, to)) {
           this.ctx.index.putPage({ ...record, syncedPath: record.path });
@@ -916,6 +949,7 @@ export class Run {
     workspace: WorkspaceRecord,
     keep: ReadonlyMap<string, KeptNote>,
     fresh: boolean,
+    held: ReadonlySet<string>,
   ): Promise<void> {
     if (this.unknown.size === 0) return;
     const { index, vault } = this.ctx;
@@ -930,6 +964,7 @@ export class Run {
       const path = ideal.notes.get(id)!;
       if (
         index.page(id) !== null ||
+        held.has(id) ||
         !this.unknown.has(path) ||
         !this.inScope(path) ||
         this.ctx.state.unlinked.includes(id)
@@ -1075,6 +1110,7 @@ export class Run {
       if (taken.has(moved) || (await vault.exists(moved))) continue;
       own.rename(path, moved);
       await vault.rename(path, moved);
+      this.moveInflight(path, moved, true);
       this.unknown.delete(path);
       this.unknown.add(moved);
       if (this.scope !== null)
@@ -1345,7 +1381,8 @@ export class Run {
     const paths = [...this.unknown]
       .filter((path) => within(path, base) && this.inScope(path))
       .sort((a, b) => a.split("/").length - b.split("/").length || (a < b ? -1 : 1));
-    // A create sent before whose note is gone is not sent again.
+    // A create sent before whose note is gone is not sent again: the page it made, if any, is
+    // pulled as Neon's.
     state.inflight = state.inflight.filter(
       (entry) =>
         entry.kind !== "create" ||
@@ -1353,7 +1390,12 @@ export class Run {
         !this.inScope(entry.path) ||
         paths.includes(entry.path),
     );
+    // Those sent before and still not answered wait for the next sync, which sends them again.
+    const waiting = new Set(
+      state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
+    );
     for (const path of paths) {
+      if (waiting.has(path)) continue;
       this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
       const place = this.placeOf(path, null);
       if (place === null || place.parent === null) {
@@ -1384,68 +1426,22 @@ export class Run {
     title: string,
     text: string,
   ): Promise<void> {
-    const { api, state, index } = this.ctx;
-    let inflight = state.inflight.find(
-      (entry): entry is Extract<Inflight, { kind: "create" }> =>
-        entry.kind === "create" && entry.path === path,
-    );
-    const missing = new Set<string>();
-    const pushed = pushNote(this.codec, text, null, path, "", missing);
-    if (inflight !== undefined && this.ctx.now() - inflight.at > KEY_LIFETIME) {
-      // Its key may be forgotten: a page made by it would show in the listing.
-      const made = Object.values(workspace.pages).find(
-        (page) =>
-          page.title === inflight!.title && page.parent === parent && index.page(page.id) === null,
-      );
-      state.inflight = state.inflight.filter((entry) => entry !== inflight);
-      if (made !== undefined) {
-        const page = await this.markdown(made.id);
-        index.putPage(this.newRecord(made.id, workspace.id, made, path, page, await sha256(text)));
-        await this.ctx.bases.put(made.id, page.revision, page.markdown);
-        this.notes.set(made.id, { kind: "dirty", text });
-        return;
-      }
-      inflight = undefined;
-    }
-    if (inflight === undefined) {
-      inflight = {
-        kind: "create",
-        ref: this.ctx.newRef(),
-        path,
-        workspaceId: workspace.id,
-        place: placeOf(parent),
-        title,
-        // Links to files not uploaded yet go as they are; a merge sends them once they are.
-        markdown: pushed,
-        at: this.ctx.now(),
-      };
-      state.inflight.push(inflight);
-      await this.save();
-    }
-    const request = inflight;
-    let made;
-    try {
-      made = await this.retry(() =>
-        api.createPage(request.workspaceId, request.place, {
-          title: request.title,
-          ...(request.markdown === "" ? {} : { markdown: request.markdown }),
-          client_ref: request.ref,
-        }),
-      );
-    } catch (error) {
-      // Refused for good: the next sync starts afresh. Anything else may have made the page,
-      // so the request stays written down, to be sent again with its key.
-      if (
-        error instanceof NeonApiError &&
-        !error.transient &&
-        error.code !== "client_ref_in_progress"
-      ) {
-        state.inflight = state.inflight.filter((entry) => entry !== request);
-      }
-      throw error;
-    }
-    const page = await this.retry(() => api.pageMarkdown(made.id));
-    await this.ctx.bases.put(made.id, page.revision, page.markdown);
+    const { state } = this.ctx;
+    const pushed = pushNote(this.codec, text, null, path, "", new Set<string>());
+    const request: CreateRequest = {
+      kind: "create",
+      ref: this.ctx.newRef(),
+      path,
+      workspaceId: workspace.id,
+      place: placeOf(parent),
+      title,
+      // Links to files not uploaded yet go as they are; a merge sends them once they are.
+      markdown: pushed,
+      at: this.ctx.now(),
+    };
+    state.inflight.push(request);
+    await this.save();
+    const made = await this.sendCreate(request);
     const remote: RemotePage = {
       id: made.id,
       kind: made.kind,
@@ -1456,33 +1452,181 @@ export class Run {
       position: made.position ?? "",
       title: made.title,
       access: made.access,
+      // Made just now: as the request made it.
       contentSeq: 0,
       trashed: false,
     };
-    workspace.pages[made.id] = remote;
+    await this.bindCreate(workspace, request, remote);
+  }
+
+  /**
+   * Sends a create written down before, with its key: Neon makes the page once, however many
+   * times it is sent. A definite refusal forgets the request; anything else may have made the
+   * page, so the request stays written down, to be sent again with its key.
+   */
+  private async sendCreate(request: CreateRequest): Promise<Page> {
+    const { api, state } = this.ctx;
+    try {
+      return await this.retry(() =>
+        api.createPage(request.workspaceId, request.place, {
+          title: request.title,
+          ...(request.markdown === "" ? {} : { markdown: request.markdown }),
+          client_ref: request.ref,
+        }),
+      );
+    } catch (error) {
+      if (
+        error instanceof NeonApiError &&
+        !error.transient &&
+        error.code !== "client_ref_in_progress"
+      ) {
+        state.inflight = state.inflight.filter((entry) => entry !== request);
+      }
+      throw error;
+    }
+  }
+
+  /**
+   * Binds the page a create made to its note, wherever the note is now. Its base is the page
+   * as Neon has it when that is still as the create made it; when Neon changed it since, the
+   * note takes Neon's version if it still holds what was sent, and else its version goes to the
+   * conflicts folder, as with no base.
+   */
+  private async bindCreate(
+    workspace: WorkspaceRecord,
+    request: CreateRequest,
+    remote: RemotePage,
+  ): Promise<void> {
+    const { api, state, index, bases } = this.ctx;
+    const path = request.path;
+    const page = await this.retry(() => api.pageMarkdown(remote.id));
+    this.read.set(remote.id, page);
+    workspace.pages[remote.id] = workspace.pages[remote.id] ?? remote;
+    const text = (await this.readNote(path)) ?? "";
     const record: PageRecord = {
-      ...this.newRecord(made.id, workspace.id, remote, path, page, await sha256(text)),
+      ...this.newRecord(remote.id, workspace.id, remote, path, page, await sha256(text)),
+      // A rename or move made since the request was written down is the person's, to send.
+      syncedPath: request.origin ?? path,
       parent: placeParent(request.place),
       title: request.title,
       contentSeq: null,
     };
     index.putPage(record);
+    this.unknown.delete(path);
     state.inflight = state.inflight.filter((entry) => entry !== request);
+    this.result.pushed.push({ pageId: remote.id, path, kind: "created" });
+    const asMade = remote.contentSeq === 0;
+    const missing = new Set<string>();
+    const asSent = pushNote(this.codec, text, null, path, "", missing) === request.markdown;
+    if (asSent && missing.size === 0) {
+      // The note holds what was sent: it takes what Neon made of it.
+      const note = pullNote(this.codec, page.markdown, text, path, remote.id);
+      if (note === text || (await this.writeNote(path, note, text))) {
+        await bases.put(remote.id, page.revision, page.markdown);
+        index.putPage({ ...record, stamp: await sha256(note) });
+        this.notes.set(remote.id, { kind: "clean", text: note });
+        await this.save();
+        return;
+      }
+    }
+    // Changed since it was sent, or its files wait for an upload: a merge sends the rest, on the
+    // page as the create made it. With no such base, the merge keeps the note as a conflict.
+    if (asMade) await bases.put(remote.id, page.revision, page.markdown);
+    this.notes.set(remote.id, { kind: "dirty", text });
     await this.save();
-    this.result.pushed.push({ pageId: made.id, path, kind: "created" });
-    // The note takes what Neon made of it; with attachments, or a note changed since the
-    // request was first written down, a merge sends the rest.
-    const current = await this.readNote(path);
-    if (current === null) return;
-    if (missing.size > 0 || request.markdown !== pushed || current !== text) {
-      this.notes.set(made.id, { kind: "dirty", text: current });
-      return;
+  }
+
+  /**
+   * Settles the creates of the workspace a sync before sent without an answer, before the
+   * listing's new pages are laid out: each is sent again with its key, which answers the page
+   * it made, and binds that page to its note. One whose key may be forgotten finds its page in
+   * the listing instead, by title and place.
+   */
+  private async settleCreates(workspace: WorkspaceRecord): Promise<void> {
+    const { state, index, vault } = this.ctx;
+    const requests = state.inflight.filter(
+      (entry): entry is CreateRequest =>
+        entry.kind === "create" && entry.workspaceId === workspace.id,
+    );
+    for (const request of requests) {
+      if (!this.inScope(request.path)) continue;
+      if (!this.unknown.has(request.path) && !(await vault.exists(request.path)))
+        await this.findMoved(request);
+      if (!this.unknown.has(request.path)) continue;
+      let remote: RemotePage | null;
+      try {
+        if (this.ctx.now() - request.at > KEY_LIFETIME) {
+          const parent = placeParent(request.place);
+          remote =
+            Object.values(workspace.pages).find(
+              (page) =>
+                page.title === request.title &&
+                page.parent === parent &&
+                !page.trashed &&
+                index.page(page.id) === null,
+            ) ?? null;
+          // None: the page was never made, and the note is made anew.
+          if (remote === null) state.inflight = state.inflight.filter((entry) => entry !== request);
+        } else {
+          const made = await this.sendCreate(request);
+          const listed = workspace.pages[made.id];
+          remote = {
+            id: made.id,
+            kind: made.kind,
+            parent: listed?.parent ?? placeParent(request.place),
+            space: listed?.space ?? placeParent(request.place),
+            position: made.position ?? "",
+            title: made.title,
+            access: made.access,
+            // Not listed, its content is taken as changed since: no base is guessed.
+            contentSeq: listed?.contentSeq ?? -1,
+            trashed: false,
+          };
+        }
+        if (remote !== null) await this.bindCreate(workspace, request, remote);
+      } catch (error) {
+        this.error(`Could not make a page of ${request.path}: ${messageOf(error)}`, {
+          path: request.path,
+          ...(error instanceof NeonApiError ? { code: error.code } : {}),
+        });
+      }
     }
-    const note = pullNote(this.codec, page.markdown, text, path, made.id);
-    if (note !== text && (await this.writeNote(path, note, text))) {
-      index.putPage({ ...record, stamp: await sha256(note) });
+  }
+
+  /**
+   * A note whose create waits for its answer, moved while Obsidian was closed: found by what
+   * it holds, when one note alone holds it, and followed.
+   */
+  private async findMoved(request: CreateRequest): Promise<void> {
+    if (request.markdown.trim() === "") return;
+    const claimed = new Set(
+      this.ctx.state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
+    );
+    const found: string[] = [];
+    for (const path of this.unknown) {
+      if (claimed.has(path)) continue;
+      const text = await this.ctx.vault.read(path);
+      if (text !== null && pushNote(this.codec, text, null, path, "") === request.markdown)
+        found.push(path);
     }
-    this.notes.set(made.id, { kind: "clean", text: note });
+    if (found.length !== 1) return;
+    request.origin = request.origin ?? request.path;
+    request.path = found[0]!;
+  }
+
+  /** The pages of the listing a create still waiting for its answer may have made. */
+  private heldBack(workspace: WorkspaceRecord): Set<string> {
+    const { state, index } = this.ctx;
+    const held = new Set<string>();
+    for (const entry of state.inflight) {
+      if (entry.kind !== "create" || entry.workspaceId !== workspace.id) continue;
+      const parent = placeParent(entry.place);
+      for (const page of Object.values(workspace.pages)) {
+        if (page.title === entry.title && page.parent === parent && index.page(page.id) === null)
+          held.add(page.id);
+      }
+    }
+    return held;
   }
 
   /** Sends the renames and moves made here, and moves a note back when Neon refuses. */

@@ -401,9 +401,13 @@ export class SyncEngine {
     return url;
   }
 
-  /** Whether an event at a path matters to the sync: in the root folder, or a synced file. */
+  /**
+   * Whether an event at a path matters to the sync: in the root folder, a synced file, or a
+   * file an upload not yet answered sends.
+   */
   private concerns(path: string): boolean {
     if (within(path, this.options.settings().root)) return true;
+    if (this.state?.inflight.some((entry) => within(entry.path, path))) return true;
     return this.index.files().some((file) => within(file.path, path));
   }
 
