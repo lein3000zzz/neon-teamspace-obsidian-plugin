@@ -345,6 +345,54 @@ describe("the panel", () => {
     expect(folded.ownerDocument.activeElement).toBe(folded);
   });
 
+  for (const [label, busy] of [
+    ["Sync: pull, then push", { running: { mode: "sync" as const, scope: null } }],
+    ["Check Neon for changes", { checking: true }],
+  ] as const) {
+    it(`keeps the focus in the panel while ${label} runs, and gives it back after`, () => {
+      const root = new FakeElement("div");
+      const { actions } = recorder();
+      let state: PanelState = { ...initialState(), lastSync: NOW };
+      const view: PanelView = {
+        id: "panel-1",
+        collapsed: new Set(),
+        redraw: () => renderPanel(asElement(root), state, view, actions, NOW),
+      };
+      view.redraw();
+      root.button(label).focus();
+
+      state = { ...state, ...busy };
+      view.redraw();
+      const document = root.ownerDocument;
+      expect(root.button(label).disabled).toBe(true);
+      expect(document.activeElement !== null && root.contains(document.activeElement)).toBe(true);
+
+      state = { ...initialState(), lastSync: NOW };
+      view.redraw();
+      expect(document.activeElement).toBe(root.button(label));
+    });
+  }
+
+  it("keeps the focus in the panel as an answer runs, and on the answers after", () => {
+    const root = new FakeElement("div");
+    const { actions } = recorder();
+    let state: PanelState = { ...initialState(), lastSync: NOW, ask: [question] };
+    const view: PanelView = {
+      id: "panel-1",
+      collapsed: new Set(),
+      redraw: () => renderPanel(asElement(root), state, view, actions, NOW),
+    };
+    view.redraw();
+    root.button("Restore the note").focus();
+    state = { ...state, resolving: "p1" };
+    view.redraw();
+    const document = root.ownerDocument;
+    expect(document.activeElement !== null && root.contains(document.activeElement)).toBe(true);
+    state = { ...state, resolving: null };
+    view.redraw();
+    expect(document.activeElement).toBe(root.button("Restore the note"));
+  });
+
   it("lists the last sync's problems", () => {
     const result = emptyResult("sync");
     result.errors.push({

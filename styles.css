@@ -9,6 +9,11 @@
   font-size: var(--font-ui-small);
 }
 
+/* The panel holds the focus while a sync disables the button that had it: no ring round it. */
+.neon-teamspace-panel:focus {
+  outline: none;
+}
+
 .neon-teamspace-status {
   padding: var(--size-4-1) var(--size-4-2) var(--size-4-2);
   color: var(--text-muted);

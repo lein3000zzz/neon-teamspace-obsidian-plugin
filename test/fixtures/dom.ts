@@ -36,7 +36,17 @@ export class FakeElement {
   readonly classes = new Set<string>();
   private ownText = "";
   private readonly listeners = new Map<string, Array<(event: FakeEvent) => void>>();
-  disabled = false;
+  private off = false;
+
+  /** Whether it is disabled: as in a browser, one with the focus loses it. */
+  get disabled(): boolean {
+    return this.off;
+  }
+
+  set disabled(value: boolean) {
+    this.off = value;
+    if (value && this.ownerDocument.activeElement === this) this.ownerDocument.activeElement = null;
+  }
   /** Whether it is hidden, as a sidebar tab behind another is. */
   hidden = false;
   /** The icon `setIcon` put in it. */
@@ -75,6 +85,10 @@ export class FakeElement {
   }
 
   empty(): void {
+    // As in a browser, the focus leaves an element taken out of the page.
+    const active = this.ownerDocument.activeElement;
+    if (active !== null && active !== this && this.contains(active))
+      this.ownerDocument.activeElement = null;
     for (const child of this.children) child.parent = null;
     this.children.length = 0;
     this.ownText = "";
@@ -124,7 +138,9 @@ export class FakeElement {
     return false;
   }
 
+  /** Takes the focus, as a browser gives it: never to a disabled element. */
   focus(): void {
+    if (this.disabled) return;
     this.ownerDocument.activeElement = this;
   }
 

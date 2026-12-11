@@ -288,7 +288,7 @@ describe("the Neon panel", function () {
     assert.deepEqual(after, { same: true, role: "status", live: "polite" });
   });
 
-  it("bug: a sync started from the keyboard leaves the focus nowhere once it ends", async function () {
+  it("gives the focus back to the Sync button a sync was started from, once it ends", async function () {
     await openPanel();
     const button = browser.$('.neon-teamspace-panel button[aria-label="Sync: pull, then push"]');
     await button.waitForEnabled();

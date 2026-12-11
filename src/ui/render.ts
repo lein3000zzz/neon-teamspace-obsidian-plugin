@@ -59,6 +59,11 @@ export interface PanelView {
   collapsed: Set<string>;
   /** Draws the panel again. */
   redraw(): void;
+  /**
+   * The control the focus was on when a drawing disabled it, as a sync does its button: the
+   * panel holds the focus meanwhile, and gives it back once the control can take it.
+   */
+  pendingFocus?: string | null;
 }
 
 /** How many rows a section lists before it says how many more there are. */
@@ -66,11 +71,14 @@ export const ROW_LIMIT = 200;
 
 type Keyed = (element: HTMLElement, key: string) => void;
 
-/** The key of the panel's element that has the focus, to give it back after drawing. */
-function focusedKey(root: HTMLElement): string | null {
+/**
+ * The key of the panel's element that has the focus, to give it back after drawing; while the
+ * panel itself holds it, that of the control it waits to give it back to.
+ */
+function focusedKey(root: HTMLElement, view: PanelView): string | null {
   const active = root.ownerDocument?.activeElement ?? null;
   if (active === null || !root.contains(active)) return null;
-  return active.getAttribute("data-neon-key");
+  return active.getAttribute("data-neon-key") ?? view.pendingFocus ?? null;
 }
 
 function iconButton(
@@ -104,7 +112,7 @@ export function renderPanel(
   actions: PanelActions,
   now: number,
 ): HTMLElement {
-  const focused = focusedKey(root);
+  const focused = focusedKey(root, view);
   const elements = new Map<string, HTMLElement>();
   const key: Keyed = (element, id) => {
     element.setAttr("data-neon-key", id);
@@ -116,6 +124,8 @@ export function renderPanel(
   if (parts === undefined) {
     root.empty();
     root.addClass("neon-teamspace-panel");
+    // It holds the focus while the control that had it is disabled, as during a sync.
+    root.setAttr("tabindex", -1);
     const top = root.createDiv();
     const line = root.createDiv({
       cls: "neon-teamspace-status",
@@ -234,7 +244,17 @@ export function renderPanel(
     });
   }
 
-  if (focused !== null) elements.get(focused)?.focus();
+  if (focused !== null) {
+    // A disabled button takes no focus: the panel holds it until the button is back.
+    const element = elements.get(focused);
+    if (element !== undefined && !(element as HTMLButtonElement).disabled) {
+      element.focus();
+      view.pendingFocus = null;
+    } else {
+      view.pendingFocus = focused;
+      root.focus();
+    }
+  }
   return status;
 }
 
