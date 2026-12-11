@@ -456,6 +456,25 @@ describe("the panel's view", () => {
   });
 });
 
+describe("the panel's view, drawn again as a sync runs", () => {
+  it("gives the focus back to the Sync button a sync was started from", async () => {
+    const h = harness();
+    await h.engine.sync();
+    const ui = new SyncController(h.engine, { notify: () => undefined, now: () => NOW });
+    const view = new NeonPanelView({} as never, ui, recorder().actions, () => NOW);
+    await view.onOpen();
+    const root = view.contentEl as unknown as FakeElement;
+    root.button("Sync: pull, then push").focus();
+
+    ui.state = { ...ui.state, running: { mode: "sync", scope: null } };
+    view.draw();
+    ui.state = { ...ui.state, running: null };
+    view.draw();
+
+    expect(root.ownerDocument.activeElement).toBe(root.button("Sync: pull, then push"));
+  });
+});
+
 describe("the panel in a sidebar collapsed, then opened", () => {
   it("looks at the vault's changes made meanwhile once the sidebar opens", async () => {
     const h = harness();

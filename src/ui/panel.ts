@@ -8,7 +8,7 @@ import { ItemView, type WorkspaceLeaf } from "obsidian";
 
 import type { SyncController } from "./controller";
 import { NEON_ICON } from "./icon";
-import { renderPanel, renderStatus, type PanelActions } from "./render";
+import { renderPanel, renderStatus, type PanelActions, type PanelView } from "./render";
 
 /** The panel's view type. */
 export const PANEL_VIEW = "neon-teamspace-panel";
@@ -16,8 +16,13 @@ export const PANEL_VIEW = "neon-teamspace-panel";
 let panels = 0;
 
 export class NeonPanelView extends ItemView {
-  private readonly collapsed = new Set<string>();
-  private readonly id = `neon-teamspace-panel-${(panels += 1)}`;
+  /** What the panel keeps between drawings: the same each time, as a focus held waits in it. */
+  private readonly view: PanelView = {
+    id: `neon-teamspace-panel-${(panels += 1)}`,
+    collapsed: new Set<string>(),
+    redraw: () => this.draw(),
+    pendingFocus: null,
+  };
   private detach: (() => void) | null = null;
   private status: HTMLElement | null = null;
 
@@ -76,7 +81,7 @@ export class NeonPanelView extends ItemView {
     this.status = renderPanel(
       this.contentEl,
       this.controller.state,
-      { id: this.id, collapsed: this.collapsed, redraw: () => this.draw() },
+      this.view,
       this.actions,
       this.now(),
     );
