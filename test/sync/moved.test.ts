@@ -333,3 +333,30 @@ describe("a note moved out of the root folder and back", () => {
     expect(h.neon.count("createPage")).toBe(1);
   });
 });
+
+describe("a note deleted as the plugin stopped, in its delete's grace", () => {
+  it("is found moved by its text, its create told of no more", async () => {
+    const h = harness();
+    const alpha = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Alpha",
+      "Alpha's words",
+    );
+    await h.engine.sync();
+    h.engine.own.clear();
+    // Moved outside Obsidian: the delete is told of, and the plugin stops before the create.
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Beta.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.restart();
+    h.timers.advance(DELETE_GRACE);
+
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(h.neon.pages.get(alpha)!.title).toBe("Beta");
+    expect(h.neon.pages.get(alpha)!.trashed).toBe(false);
+  });
+});

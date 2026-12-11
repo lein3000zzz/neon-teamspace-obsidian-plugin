@@ -649,12 +649,17 @@ export class Run {
     // note's path takes the path, and the deleted note's page stays deleted.
     const deleteOf = (event: Extract<LocalEvent, { kind: "delete" }>): string | null =>
       event.pageId ?? index.pageAt(event.path)?.id ?? null;
+    // A delete whose grace passed with no confirmation, as the plugin stopped in it, is one the
+    // plugin did not see through: its note may yet be found moved, by its text.
+    const unsure = new Set<string>();
     for (const event of events) {
       if (event.kind !== "delete") continue;
       const id = deleteOf(event);
       if (id !== null) {
         this.gone.add(id);
         this.deletedFrom.set(id, event.path);
+        if (!event.confirmed && now - event.at >= this.ctx.grace) unsure.add(id);
+        else unsure.delete(id);
       }
     }
     const confirmed = new Set<string>();
@@ -712,7 +717,10 @@ export class Run {
     // person deleted is gone: a move Obsidian saw as a delete was found as its note was made.
     const missing = index
       .pages()
-      .filter((record) => !present.has(record.path) && !this.gone.has(record.id));
+      .filter(
+        (record) =>
+          !present.has(record.path) && (!this.gone.has(record.id) || unsure.has(record.id)),
+      );
     if (missing.length > 0 && unindexed.size > 0) {
       for (const [record, found] of await this.pairMoved(missing, unindexed)) {
         unindexed.delete(found);
