@@ -27,6 +27,8 @@ function finished(transaction: IDBTransaction): Promise<void> {
  */
 export class IndexedDbBases implements BaseStore {
   private opened: Promise<IDBDatabase> | null = null;
+  /** Closed as the plugin unloads: nothing opens the database again after. */
+  private closed = false;
 
   constructor(
     private readonly name: string,
@@ -35,6 +37,7 @@ export class IndexedDbBases implements BaseStore {
   ) {}
 
   private db(): Promise<IDBDatabase> {
+    if (this.closed) return Promise.reject(new Error("The plugin stopped: the bases are closed."));
     if (this.opened === null) {
       const request = this.factory.open(this.name, 1);
       request.onupgradeneeded = () => {
@@ -81,6 +84,7 @@ export class IndexedDbBases implements BaseStore {
 
   /** Closes the database, as the plugin unloads. */
   close(): void {
+    this.closed = true;
     void this.opened?.then((db) => db.close()).catch(() => undefined);
     this.opened = null;
   }

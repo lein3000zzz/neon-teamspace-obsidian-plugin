@@ -296,6 +296,8 @@ export class Run {
           this.putWorkspace(entry.workspace);
         }
       } catch (error) {
+        // The plugin stopped: nothing more is done, or saved.
+        if (error instanceof Error && error.name === "SyncStopped") throw error;
         this.error(`Could not sync ${entry.workspace.name}: ${messageOf(error)}`, {
           ...(error instanceof NeonApiError ? { code: error.code } : {}),
         });

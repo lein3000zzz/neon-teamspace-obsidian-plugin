@@ -38,6 +38,18 @@ describe.each(["memory", "indexeddb"] as const)("base texts in %s", (kind) => {
   });
 });
 
+describe("base texts in IndexedDB once closed", () => {
+  it("are neither read nor written again, as the plugin unloaded", async () => {
+    const store = bases("indexeddb") as IndexedDbBases;
+    await store.put("a", "r1", "one");
+    store.close();
+
+    await expect(store.put("a", "r2", "two")).rejects.toThrow(/closed/);
+    await expect(store.prune("a", null)).rejects.toThrow(/closed/);
+    await expect(store.get("a", "r1")).rejects.toThrow(/closed/);
+  });
+});
+
 const record = (id: string, path: string, formerPaths: string[] = []): PageRecord => ({
   id,
   workspaceId: "w",

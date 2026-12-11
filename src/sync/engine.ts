@@ -102,6 +102,24 @@ export interface EngineOptions {
 /** The ten seconds a live delete waits. */
 export const DELETE_GRACE = 10_000;
 
+/** A sync, or an answer, cut short as the plugin unloaded. */
+export class SyncStopped extends Error {
+  constructor() {
+    super("The plugin stopped during the sync. Sync again once it is back.");
+    this.name = "SyncStopped";
+  }
+}
+
+/** The vault's methods that change it, or an open note. */
+const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
+  "write",
+  "writeBinary",
+  "createFolder",
+  "rename",
+  "trash",
+  "openNote",
+];
+
 /** The minute in which more than `MASS_DELETE` deletes ask first. */
 const MASS_WINDOW = 60_000;
 
@@ -124,6 +142,8 @@ export class SyncEngine {
   private running: Promise<SyncResult> | null = null;
   private saving: Promise<void> = Promise.resolve();
   private readonly timers = new Map<string, number>();
+  /** Whether the plugin unloaded: nothing runs or is written from then on. */
+  private stopped = false;
   /** When the deletes of the last minute were made, to tell many at once. */
   private recentDeletes: number[] = [];
   private readonly now: () => number;
@@ -181,7 +201,8 @@ export class SyncEngine {
   /** Saves the state, one save after another. */
   save(): Promise<void> {
     const state = this.state;
-    if (state === null) return Promise.resolve();
+    // Once stopped, another instance may own the state: this one writes it no more.
+    if (state === null || this.stopped) return Promise.resolve();
     state.index = this.index.snapshot();
     const snapshot = JSON.parse(JSON.stringify(state)) as SyncState;
     this.saving = this.saving.then(
@@ -256,10 +277,10 @@ export class SyncEngine {
     }
     this.own.clear();
     const run = new Run({
-      api,
-      vault: this.options.vault,
+      api: this.guarded(api),
+      vault: this.guarded(this.options.vault, VAULT_CHANGES),
       resolver: this.options.links,
-      bases: this.options.bases,
+      bases: this.guarded(this.options.bases, ["put", "prune"]),
       settings,
       dialect,
       lineBreaks: this.options.lineBreaks(),
@@ -276,7 +297,14 @@ export class SyncEngine {
       save: () => this.save(),
       scope,
     });
-    const done = await run.execute(mode);
+    let done: SyncResult;
+    try {
+      done = await run.execute(mode);
+    } catch (error) {
+      if (error instanceof SyncStopped) return stop(error.message);
+      throw error;
+    }
+    if (this.stopped) return stop(new SyncStopped().message);
     state.dialect = dialect;
     state.conflicts = keepConflicts(state.conflicts, done.conflicts, this.now());
     await this.save();
@@ -564,12 +592,33 @@ export class SyncEngine {
 
   /** Stops the timers, as the plugin unloads. A delete not yet confirmed asks at the next sync. */
   stop(): void {
+    this.stopped = true;
     for (const id of this.timers.values()) this.options.timers.clearTimeout(id);
     this.timers.clear();
   }
 
+  /**
+   * The object with the methods `changes` names, every method when none are named, refusing to
+   * run once the engine stopped: a sync running as the plugin unloads changes nothing after.
+   */
+  private guarded<T extends object>(target: T, changes?: ReadonlyArray<keyof T>): T {
+    return new Proxy(target, {
+      get: (object, key, receiver) => {
+        const value: unknown = Reflect.get(object, key, receiver);
+        if (typeof value !== "function") return value;
+        const method = value as (...args: unknown[]) => unknown;
+        if (changes !== undefined && !changes.includes(key as keyof T)) return method.bind(object);
+        return (...args: unknown[]) => {
+          if (this.stopped) throw new SyncStopped();
+          return method.apply(object, args);
+        };
+      },
+    });
+  }
+
   /** Does what the person chose for an item of the ask list. */
   async resolve(item: AskItem, choice: AskChoice): Promise<void> {
+    if (this.stopped) throw new SyncStopped();
     if (this.running !== null) await this.running.catch(() => undefined);
     await this.load();
     const state = this.state!;

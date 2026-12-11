@@ -288,3 +288,51 @@ describe("the state between starts", () => {
     expect(h.plans).toHaveLength(1);
   });
 });
+
+describe("the plugin unloading during a sync", () => {
+  it("changes nothing in the vault, the bases or the state once it stopped", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "x");
+    await h.engine.sync();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Two", "Two's text");
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Three", "Three's text");
+    await h.vault.write(`${GENERAL}/Mine.md`, "Mine\n");
+    // The pull waits on Neon; the plugin unloads meanwhile.
+    let release = (): void => undefined;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let reached = (): void => undefined;
+    const waiting = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const read = h.neon.pageMarkdown.bind(h.neon);
+    h.neon.pageMarkdown = async (id) => {
+      reached();
+      await blocked;
+      return read(id);
+    };
+    const running = h.engine.sync();
+    await waiting;
+    h.engine.stop();
+    const notes = h.vault.notes();
+    const writes = h.vault.writes.length;
+    const bases = new Map(h.bases.texts);
+    const state = new Map(h.files.texts);
+    const calls = h.neon.calls.length;
+
+    release();
+    const result = await running;
+
+    expect(result.ran).toBe(false);
+    expect(h.vault.notes()).toEqual(notes);
+    expect(h.vault.writes.length).toBe(writes);
+    expect(h.bases.texts).toEqual(bases);
+    expect(h.files.texts).toEqual(state);
+    // Only the reads already on their way were answered: nothing else was sent.
+    expect(h.neon.calls.slice(calls).every((call) => call.startsWith("pageMarkdown"))).toBe(true);
+    await expect(
+      h.engine.resolve({ kind: "missing", pageId: "x", path: "y", title: "z" }, "trash"),
+    ).rejects.toThrow(/stopped/);
+  });
+});
