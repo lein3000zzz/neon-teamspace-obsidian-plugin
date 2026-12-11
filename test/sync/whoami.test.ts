@@ -2,7 +2,10 @@
 
 import { describe, expect, it } from "vitest";
 
+import { NeonClient } from "../../src/api/client";
 import { NeonApiError } from "../../src/api/errors";
+import { OAuthClient, type OAuthState } from "../../src/auth/oauth";
+import { whoamiProblem } from "../../src/sync/engine";
 import { harness } from "../fixtures/sync";
 
 function refusing(error: unknown, signIn: "oauth" | "token" = "oauth") {
@@ -97,5 +100,46 @@ describe("a sync Neon does not let in", () => {
     h.connected.yes = true;
     h.settings.workspaces = [];
     expect(h.engine.blocker()).toBe("Choose the workspaces to sync in Settings → Neon Teamspace.");
+  });
+});
+
+describe("an expired sign-in on a device with no network", () => {
+  it("says the server could not be reached, not that it refused", async () => {
+    const offline = () => Promise.reject(new Error("net::ERR_INTERNET_DISCONNECTED"));
+    let state: OAuthState = {
+      server: "https://neon.example.com",
+      clientId: "client-1",
+      tokens: { accessToken: "a", refreshToken: "r", expiresAt: 0, scope: "read write" },
+    };
+    // Its OAuth metadata not read yet, as after any restart.
+    const oauth = new OAuthClient(
+      "https://neon.example.com",
+      offline,
+      {
+        load: () => state,
+        save: (next) => {
+          state = next;
+          return Promise.resolve();
+        },
+      },
+      () => 60 * 60 * 1000,
+    );
+    const api = new NeonClient("https://neon.example.com", offline, oauth, () => 60 * 60 * 1000);
+
+    const error = await api.whoami().catch((thrown: unknown) => thrown);
+
+    expect(
+      whoamiProblem(error, {
+        server: "https://neon.example.com",
+        root: "Neon",
+        attachments: "_attachments",
+        workspaces: [],
+        syncs: true,
+        signIn: "oauth",
+      }),
+    ).toBe(
+      "Could not reach https://neon.example.com (net::ERR_INTERNET_DISCONNECTED). Check the address in Settings → Neon Teamspace, and your network.",
+    );
+    expect(state.tokens?.refreshToken).toBe("r");
   });
 });

@@ -91,7 +91,15 @@ export class NeonClient {
     }
     const url = this.url(path, options.query);
     const attempt = async (): Promise<HttpResponse> => {
-      const token = await this.credentials.accessToken();
+      let token: string | null;
+      try {
+        token = await this.credentials.accessToken();
+      } catch (error) {
+        // A token that could not be renewed for want of an answer: Neon was not reached.
+        if (error instanceof NeonApiError) throw error;
+        const reason = error instanceof Error ? error.message : String(error);
+        throw new NeonApiError(0, "unreachable", `Neon did not answer: ${reason}`);
+      }
       if (token === null) throw new NeonApiError(401, "signed_out", "Not signed in to Neon.");
       const request = {
         url,

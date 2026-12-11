@@ -337,9 +337,12 @@ export class OAuthClient implements Credentials {
   private async refreshOnce(): Promise<boolean> {
     const state = this.state();
     if (state.tokens === null || state.clientId === null) return false;
-    const metadata = await this.metadata();
     let response: HttpResponse;
+    let metadata: Awaited<ReturnType<OAuthClient["metadata"]>>;
     try {
+      // Read once in a run of the plugin: with no network, as after a restart, it fails as the
+      // refresh would.
+      metadata = await this.metadata();
       response = await this.http({
         url: metadata.token_endpoint,
         method: "POST",
