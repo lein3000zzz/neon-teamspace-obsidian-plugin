@@ -1,10 +1,13 @@
-import { readdirSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it } from "vitest";
 import { parse } from "yaml";
 
 import { checkRelease, isBeta, setVersion, type VersionFiles } from "../scripts/release";
+import { releaseNotes, releaseOf } from "../scripts/release-notes";
 
 const files = (version: string, versions: Record<string, string> = {}): VersionFiles => ({
   manifest: { id: "neon-teamspace", version, minAppVersion: "1.8.7" },
@@ -46,7 +49,102 @@ describe("scripts/release.ts", () => {
   });
 });
 
+const REPOSITORY = "lein3000zzz/neon-teamspace-obsidian-plugin";
+
+const made: string[] = [];
+afterEach(() => {
+  for (const dir of made.splice(0)) rmSync(dir, { recursive: true, force: true });
+});
+
+/**
+ * A repository as releases leave it: changes squashed into dev, each with its pull request's
+ * number, then dev merged into main, whose merge is tagged with the version.
+ */
+function history(): string {
+  const repo = mkdtempSync(join(tmpdir(), "neon-release-notes-"));
+  made.push(repo);
+  const git = (...args: string[]): void => {
+    execFileSync(
+      "git",
+      ["-c", "commit.gpgSign=false", "-c", "tag.gpgSign=false", "-C", repo, ...args],
+      { stdio: "ignore" },
+    );
+  };
+  const commit = (subject: string): void => git("commit", "-q", "--allow-empty", "-m", subject);
+  git("init", "-q", "-b", "main");
+  git("config", "user.email", "test@example.com");
+  git("config", "user.name", "Test");
+  commit("chore: start the repository");
+  git("checkout", "-q", "-b", "dev");
+  commit("feat: scaffold the plugin (#1)");
+  commit("feat: sync pages (#2)");
+  commit("chore: version 0.1.0-beta.1 (#3)");
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "dev", "-m", "Merge pull request #4 from lein3000zzz/dev");
+  git("tag", "0.1.0-beta.1");
+  git("checkout", "-q", "dev");
+  commit("fix: never take an editor that has not read its note as the note's text (#5)");
+  commit("docs: name BRAT's steps as it shows them (#6)");
+  commit("chore: version 0.1.0-beta.2 (#7)");
+  git("checkout", "-q", "main");
+  git("merge", "-q", "--no-ff", "dev", "-m", "Release 0.1.0-beta.2");
+  git("tag", "-a", "0.1.0-beta.2", "-m", "0.1.0-beta.2");
+  return repo;
+}
+
+describe("scripts/release-notes.ts", () => {
+  it("lists every change of the first release, without merges or the version's commit", () => {
+    const release = releaseOf(history(), "0.1.0-beta.1", REPOSITORY);
+
+    expect(release.previous).toBeNull();
+    expect(releaseNotes(release)).toBe(
+      [
+        `Install it through BRAT, or by hand: see [Install](https://github.com/${REPOSITORY}/blob/0.1.0-beta.1/README.md#install) in the README.`,
+        "",
+        "## Changes",
+        "",
+        "- chore: start the repository",
+        "- feat: scaffold the plugin (#1)",
+        "- feat: sync pages (#2)",
+        "",
+        "The files carry a build provenance attestation. To check one:",
+        `\`gh attestation verify main.js --repo ${REPOSITORY}\``,
+        "",
+      ].join("\n"),
+    );
+  });
+
+  it("lists the changes since the version tagged before", () => {
+    const release = releaseOf(history(), "0.1.0-beta.2", REPOSITORY);
+
+    expect(release.previous).toBe("0.1.0-beta.1");
+    const notes = releaseNotes(release);
+    expect(notes).toContain(`/blob/0.1.0-beta.2/README.md#install`);
+    expect(
+      notes.split("\n").filter((line) => line.startsWith("- ") || line.startsWith("#")),
+    ).toEqual([
+      "## Changes since 0.1.0-beta.1",
+      "- fix: never take an editor that has not read its note as the note's text (#5)",
+      "- docs: name BRAT's steps as it shows them (#6)",
+    ]);
+    expect(notes).not.toMatch(/Merge|Release 0|chore: version|New Contributors/);
+  });
+
+  it("says when nothing but the version changed, and fails for a tag it does not hold", () => {
+    expect(
+      releaseNotes({
+        tag: "0.1.1",
+        repository: REPOSITORY,
+        previous: "0.1.0",
+        subjects: ["chore: version 0.1.1 (#9)"],
+      }),
+    ).toContain("## Changes since 0.1.0\n\nNone but the version.\n");
+    expect(() => releaseOf(history(), "9.9.9", REPOSITORY)).toThrow(/No tag 9\.9\.9/);
+  });
+});
+
 interface Step {
+  name?: string;
   uses?: string;
   with?: Record<string, unknown>;
   run?: string;
@@ -107,5 +205,21 @@ describe("the workflows", () => {
     ]);
     expect(steps[release]!.run).toContain("main.js manifest.json styles.css");
     expect(steps[release]!.run).toContain("--prerelease");
+  });
+
+  it("release with the notes the script writes from the history, and no generated ones", () => {
+    const { workflow } = workflows.find(({ name }) => name === "release.yml")!;
+    const steps = workflow.jobs.release!.steps;
+    const checkout = steps.find((step) => step.uses?.startsWith("actions/checkout@") === true)!;
+    expect(checkout.with?.["fetch-depth"]).toBe(0);
+    const notes = steps.findIndex(
+      (step) => step.run?.includes("scripts/release-notes.ts") === true,
+    );
+    const release = steps.findIndex((step) => step.run?.includes("gh release create") === true);
+    expect(notes).toBeGreaterThan(-1);
+    expect(notes).toBeLessThan(release);
+    expect(steps[notes]!.run).toContain('> "$RUNNER_TEMP/notes.md"');
+    expect(steps[release]!.run).toContain('--notes-file "$RUNNER_TEMP/notes.md"');
+    expect(steps[release]!.run).not.toContain("--generate-notes");
   });
 });

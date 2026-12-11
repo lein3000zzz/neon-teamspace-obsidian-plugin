@@ -80,6 +80,11 @@ release-check: ## Fail unless manifest.json, package.json and versions.json name
 	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
 	$(BUN) scripts/release.ts check $(VERSION)
 
+.PHONY: release-notes
+release-notes: ## Print the notes of the release the tag VERSION makes, as the release workflow writes them
+	@test -n "$(VERSION)" || { echo "Set VERSION, such as VERSION=0.1.0-beta.1" >&2; exit 2; }
+	@$(BUN) scripts/release-notes.ts $(VERSION)
+
 ## Corpus
 
 .PHONY: sync-corpus

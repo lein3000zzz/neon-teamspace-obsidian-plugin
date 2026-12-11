@@ -68,7 +68,7 @@ NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:
 
 ## Releases
 
-A release is a tag naming a version: `X.Y.Z`, or `X.Y.Z-beta.N` for a beta, which BRAT installs and Obsidian's directory does not take. `make version VERSION=<version>` writes the version into `manifest.json`, `package.json` and `versions.json`, and `make release-check VERSION=<version>` checks that the three name it, as the release workflow does first. The workflow, `.github/workflows/release.yml`, then runs the checks, builds, attests the provenance of `main.js`, `manifest.json` and `styles.css`, and attaches them to a GitHub release, a beta's as a pre-release. Its actions, like CI's, are pinned by commit, and a test holds every workflow to that.
+A release is a tag naming a version: `X.Y.Z`, or `X.Y.Z-beta.N` for a beta, which BRAT installs and Obsidian's directory does not take. `make version VERSION=<version>` writes the version into `manifest.json`, `package.json` and `versions.json`, and `make release-check VERSION=<version>` checks that the three name it, as the release workflow does first. The workflow, `.github/workflows/release.yml`, then runs the checks, builds, attests the provenance of `main.js`, `manifest.json` and `styles.css`, and attaches them to a GitHub release, a beta's as a pre-release. The release's notes, from `scripts/release-notes.ts`, link the README's install steps and list the commits since the version tagged before, without merges or the commit that sets the version; `make release-notes VERSION=<version>` prints them for a tag the checkout holds. Its actions, like CI's, are pinned by commit, and a test holds every workflow to that.
 
 ## The corpus
 

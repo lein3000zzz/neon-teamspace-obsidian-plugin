@@ -2,7 +2,9 @@
 # which BRAT installs and Obsidian's directory does not take. The run fails unless manifest.json,
 # package.json and versions.json name the tag's version. It runs the checks CI runs, builds,
 # tests the install, attests the provenance of the release files, and attaches main.js,
-# manifest.json and styles.css to a GitHub release, a beta's marked as a pre-release.
+# manifest.json and styles.css to a GitHub release, a beta's marked as a pre-release. The
+# release's notes, from scripts/release-notes.ts, link the README's install steps and list the
+# changes since the version tagged before.
 name: Release
 
 on:
@@ -33,6 +35,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          # The history and the tags, which the notes list the changes from.
+          fetch-depth: 0
       # The Bun that package.json pins in packageManager, which installs and runs the scripts.
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
@@ -61,18 +65,17 @@ jobs:
             main.js
             manifest.json
             styles.css
+      - name: Write the release notes
+        env:
+          TAG: ${{ github.ref_name }}
+        run: bun scripts/release-notes.ts "$TAG" "$GITHUB_REPOSITORY" > "$RUNNER_TEMP/notes.md"
       - name: Release
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
           PRERELEASE: ${{ steps.version.outputs.prerelease }}
-          NOTES: |
-            Install it through BRAT, from this repository: see the README.
-
-            The files carry a build provenance attestation. To check one:
-            `gh attestation verify main.js --repo ${{ github.repository }}`
         run: |
-          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes "$NOTES" --generate-notes)
+          flags=(--repo "$GITHUB_REPOSITORY" --verify-tag --title "$TAG" --notes-file "$RUNNER_TEMP/notes.md")
           if [ "$PRERELEASE" = "true" ]; then
             flags+=(--prerelease --latest=false)
           fi
