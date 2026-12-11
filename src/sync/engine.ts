@@ -113,6 +113,9 @@ export interface EngineOptions {
 /** The ten seconds a live delete waits. */
 export const DELETE_GRACE = 10_000;
 
+const OLDER_SERVER =
+  "This Neon Teamspace server is older than 0.2.3, which syncing needs. Ask its owner to update it.";
+
 const SIGN_IN_ENDED =
   "Neon ended this device's sign-in. Connect again in Settings → Neon Teamspace.";
 
@@ -382,6 +385,8 @@ export class SyncEngine {
     }
     if (typeof whoami?.identity?.id !== "string")
       throw new Error(`${settings.server} does not answer as a Neon Teamspace server.`);
+    // Neon tells its markdown from 0.2.3, which brought the routes a sync needs.
+    if (whoami.markdown_dialect === undefined) throw new Error(OLDER_SERVER);
     const dialect = dialectOf(whoami.markdown_dialect);
     if (dialect === null) throw new Error(NEWER_DIALECT);
     return { person: whoami.identity.id, dialect };

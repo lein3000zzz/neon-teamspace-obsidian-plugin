@@ -95,7 +95,8 @@ function readBlocks(markdown: string): Array<{ id: string | null; text: string }
 
 export class FakeNeon implements SyncApi {
   readonly person = "0193a5b2-0000-7000-8000-00000000aaaa";
-  dialect = 2;
+  /** The markdown dialect whoami tells; undefined for a server older than 0.2.3, which tells none. */
+  dialect: number | undefined = 2;
   readonly workspaceList: WorkspaceSummary[] = [];
   readonly teamspaceList = new Map<string, Teamspace[]>();
   readonly pages = new Map<string, FakePage>();
@@ -337,7 +338,7 @@ export class FakeNeon implements SyncApi {
       identity: { id: this.person, kind: "human", display_name: "Ada" },
       credential: "token" as const,
       scopes: ["read" as const, "write" as const],
-      markdown_dialect: this.dialect,
+      ...(this.dialect === undefined ? {} : { markdown_dialect: this.dialect }),
     }));
   }
 

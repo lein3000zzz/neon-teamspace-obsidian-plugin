@@ -63,4 +63,18 @@ describe("a sync Neon does not let in", () => {
     h.connected.yes = false;
     expect(h.engine.blocker()).toMatch(/^Neon ended this device's sign-in/);
   });
+
+  it("says a server older than 0.2.3 must be updated, before listing anything", async () => {
+    const h = harness();
+    h.neon.dialect = undefined;
+
+    const result = await h.engine.sync();
+
+    expect(result.ran).toBe(false);
+    expect(result.errors[0]!.message).toBe(
+      "This Neon Teamspace server is older than 0.2.3, which syncing needs. Ask its owner to update it.",
+    );
+    expect(h.neon.calls).toEqual(["whoami "]);
+    await expect(h.engine.check()).rejects.toThrow(/older than 0\.2\.3/);
+  });
 });
