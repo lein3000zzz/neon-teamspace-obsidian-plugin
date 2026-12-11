@@ -47,6 +47,8 @@ export interface PanelActions {
   exists(path: string): boolean;
   resolve(item: AskItem, choice: AskChoice): void;
   dismiss(id: string): void;
+  /** Sends the person's version an older-text conflict kept. */
+  acceptStale(id: string): void;
 }
 
 /** What a panel keeps between drawings. */
@@ -419,6 +421,17 @@ function conflicts(
         (event) => actions.open(copy, Keymap.isModEvent(event)),
         key,
         `conflict:${conflict.id}:copy`,
+      );
+    }
+    if (conflict.kind === "copy" && conflict.reason === "stale" && conflict.copy !== undefined) {
+      iconButton(
+        tools,
+        "upload",
+        `Send my version of ${name} to Neon`,
+        busy,
+        () => actions.acceptStale(conflict.id),
+        key,
+        `conflict:${conflict.id}:send`,
       );
     }
     const url = actions.pageUrl(

@@ -150,6 +150,38 @@ describe("pushing an edited note", () => {
     expect(result.conflicts).toEqual([expect.objectContaining({ reason: "stale" })]);
   });
 
+  it("sends the older text after all once the person says they meant it", async () => {
+    const { h, id } = await synced("Version one");
+    h.neon.edit(id, "Version two");
+    await h.engine.sync();
+    await h.vault.write(NOTES, "Version one\n");
+    await h.engine.sync();
+    const [conflict] = await h.engine.conflicts();
+
+    await h.engine.acceptStale(conflict!.id);
+    expect(h.vault.text(NOTES)).toBe("Version one\n");
+    expect(await h.engine.conflicts()).toEqual([]);
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.textOf(id)).toBe("Version one");
+    expect(h.vault.text(NOTES)).toBe("Version one\n");
+  });
+
+  it("does not send the older text over a note changed since", async () => {
+    const { h, id } = await synced("Version one");
+    h.neon.edit(id, "Version two");
+    await h.engine.sync();
+    await h.vault.write(NOTES, "Version one\n");
+    await h.engine.sync();
+    const [conflict] = await h.engine.conflicts();
+    await h.vault.write(NOTES, "Version two\n\nTyped since\n");
+
+    await expect(h.engine.acceptStale(conflict!.id)).rejects.toThrow(/changed since/);
+    expect(h.vault.text(NOTES)).toBe("Version two\n\nTyped since\n");
+    expect(h.neon.textOf(id)).toBe("Version two");
+  });
+
   it("sends a note taken back to what it was before the person's own change", async () => {
     const { h, id } = await synced("Version one");
     await h.vault.write(NOTES, "Version one\n\nAn afterthought\n");

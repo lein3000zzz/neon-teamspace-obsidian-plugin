@@ -255,6 +255,7 @@ export default class NeonTeamspacePlugin extends Plugin {
       exists: (path) => this.app.vault.getAbstractFileByPath(path) !== null,
       resolve: (item, choice) => void this.ui?.resolve(item, choice),
       dismiss: (id) => void this.ui?.dismiss(id),
+      acceptStale: (id) => void this.ui?.acceptStale(id),
     };
   }
 

@@ -23,6 +23,7 @@ export type EngineView = Pick<
   | "check"
   | "conflicts"
   | "dismissConflict"
+  | "acceptStale"
   | "askList"
   | "resolve"
 >;
@@ -272,6 +273,17 @@ export class SyncController {
   }
 
   /** Forgets a conflict the person dealt with. */
+  /** Sends the person's version an older-text conflict kept, at the next sync. */
+  async acceptStale(id: string): Promise<void> {
+    try {
+      await this.engine.acceptStale(id);
+      this.options.notify("Your version is back in the note. The next sync sends it.");
+    } catch (error) {
+      this.options.notify(`Could not do that: ${messageOf(error)}`);
+    }
+    await this.refresh();
+  }
+
   async dismiss(id: string): Promise<void> {
     await this.engine.dismissConflict(id);
     await this.refresh(false);

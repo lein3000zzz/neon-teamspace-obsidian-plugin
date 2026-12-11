@@ -17,6 +17,7 @@ import { MemoryIndex, type BaseStore, type PageRecord } from "./index-store";
 import type { LinkResolver } from "./links";
 import { OwnOps } from "./own-ops";
 import { pullNote } from "./notes";
+import { textChanges } from "./text-diff";
 import { isNote, stemOf, within } from "./paths";
 import {
   emptyResult,
@@ -510,6 +511,41 @@ export class SyncEngine {
     await this.load();
     const state = this.state!;
     state.conflicts = state.conflicts.filter((conflict) => conflict.id !== id);
+    await this.save();
+  }
+
+  /**
+   * Sends the person's version kept by a "stale" conflict after all: it is no older copy, but a
+   * text they meant. The copy's text goes back into the note, which the next sync merges as any
+   * change, and the conflict is settled. The note must still hold what the sync left in it.
+   */
+  async acceptStale(id: string): Promise<void> {
+    if (this.stopped) throw new SyncStopped();
+    if (this.running !== null) await this.running.catch(() => undefined);
+    await this.load();
+    const state = this.state!;
+    const conflict = state.conflicts.find((entry) => entry.id === id);
+    if (conflict?.kind !== "copy" || conflict.reason !== "stale" || conflict.copy === undefined)
+      throw new Error("Only a copy kept as an older text can be sent.");
+    const record = this.index.page(conflict.pageId);
+    if (record === null) throw new Error("The note no longer syncs.");
+    const { vault } = this.options;
+    const text = await vault.read(conflict.copy);
+    if (text === null) throw new Error(`Your version is gone from ${conflict.copy}.`);
+    const open = vault.openNote(record.path);
+    const current = open === null ? await vault.read(record.path) : open.text();
+    if (current === null || (await sha256(current)) !== record.stamp)
+      throw new Error(`${record.path} changed since. Put your version in by hand.`);
+    // It is the person's text from now on, which a sync sends.
+    const stamp = await sha256(text);
+    this.index.putPage({
+      ...record,
+      previousStamps: record.previousStamps.filter((entry) => entry !== stamp),
+    });
+    if (open !== null) open.apply(textChanges(current, text));
+    else if (!(await vault.write(record.path, text, current)))
+      throw new Error(`${record.path} changed since. Put your version in by hand.`);
+    state.conflicts = state.conflicts.filter((entry) => entry.id !== id);
     await this.save();
   }
 

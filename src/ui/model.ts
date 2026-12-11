@@ -190,7 +190,7 @@ export function conflictText(conflict: StoredConflict): string {
     case "renamed-both":
       return "Renamed or moved here and in Neon. Neon's name and place stand.";
     case "stale":
-      return "An older text came back, from a backup or an editor left open. It is in the conflicts folder, and the note has Neon's version.";
+      return "The note went back to a text Neon has since replaced, as a backup or an editor left open would. Your version is in the conflicts folder, and the note has Neon's. If you meant it, send your version.";
   }
 }
 

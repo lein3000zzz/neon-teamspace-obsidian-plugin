@@ -41,6 +41,7 @@ function recorder(files: string[] = []) {
     exists: (path) => files.includes(path),
     resolve: (item, choice) => calls.push(["resolve", item.pageId, choice]),
     dismiss: (id) => calls.push(["dismiss", id]),
+    acceptStale: (id) => calls.push(["acceptStale", id]),
   };
   return { actions, calls };
 }
@@ -131,6 +132,21 @@ describe("the panel", () => {
     });
     root.button("Connect").click();
     expect(calls).toEqual([["connect"]]);
+  });
+
+  it("offers to send the person's version of an older text a sync kept", () => {
+    const stale: StoredConflict = {
+      kind: "copy",
+      pageId: "p9",
+      path: `${GENERAL}/Plan.md`,
+      copy: "Neon conflicts/Plan (2026-12-08 15-30).md",
+      reason: "stale",
+      id: "copy p9 x",
+      at: NOW,
+    };
+    const { root, calls } = draw({ lastSync: NOW, conflicts: [stale] });
+    root.button("Send my version of Plan to Neon").click();
+    expect(calls).toEqual([["acceptStale", "copy p9 x"]]);
   });
 
   it("offers no push before the first sync", () => {
