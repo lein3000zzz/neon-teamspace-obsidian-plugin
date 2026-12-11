@@ -11,6 +11,8 @@ export interface HttpRequest {
   headers?: Record<string, string>;
   /** The body: text, or bytes for an upload. */
   body?: string | ArrayBuffer;
+  /** For a download, about how many bytes the answer holds, which gives it longer to come. */
+  expectedBytes?: number | null;
 }
 
 export interface HttpResponse {
@@ -21,6 +23,59 @@ export interface HttpResponse {
 }
 
 export type Http = (request: HttpRequest) => Promise<HttpResponse>;
+
+/** Timers, the window's in Obsidian. */
+export interface HttpTimers {
+  setTimeout(callback: () => void, ms: number): number;
+  clearTimeout(id: number): void;
+}
+
+/** How long a request waits for its answer with nothing to send or receive beyond JSON. */
+export const ANSWER_WAIT = 60_000;
+
+/** The largest file Neon takes unless its owner raised the limit, for a download of unknown size. */
+const DEFAULT_FILE = 50 * 1024 * 1024;
+
+/**
+ * How long a request may take: a minute, and a second more for each 256 KiB it sends or, for a
+ * file downloaded, is expected to bring.
+ */
+export function answerWait(request: HttpRequest): number {
+  const sent =
+    request.body === undefined
+      ? 0
+      : typeof request.body === "string"
+        ? request.body.length
+        : request.body.byteLength;
+  const file = request.method === "GET" && request.url.includes("/api/v1/files/");
+  const received = file ? (request.expectedBytes ?? DEFAULT_FILE) : 0;
+  return ANSWER_WAIT + Math.ceil((sent + received) / (256 * 1024)) * 1000;
+}
+
+/**
+ * The network with a limit on how long each request waits: one with no answer by then fails as
+ * no answer does, and is sent again with its key where it has one, while the first, which cannot
+ * be called back, may still arrive.
+ */
+export function limited(http: Http, timers: HttpTimers): Http {
+  return (request) =>
+    new Promise((resolve, reject) => {
+      const wait = answerWait(request);
+      const id = timers.setTimeout(() => {
+        reject(new Error(`no answer within ${Math.round(wait / 1000)} seconds`));
+      }, wait);
+      http(request).then(
+        (response) => {
+          timers.clearTimeout(id);
+          resolve(response);
+        },
+        (error: unknown) => {
+          timers.clearTimeout(id);
+          reject(error instanceof Error ? error : new Error(String(error)));
+        },
+      );
+    });
+}
 
 const decoder = new TextDecoder();
 const encoder = new TextEncoder();

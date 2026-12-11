@@ -1501,7 +1501,7 @@ export class Run {
         const name = safeFileName(
           nameWithExtension(info?.name ?? ref.name, info?.contentType ?? undefined),
         );
-        const bytes = await this.retry(() => api.downloadFile(ref.url));
+        const bytes = await this.retry(() => api.downloadFile(ref.url, info?.size ?? null));
         const digest = await sha256(bytes);
         const folder = joinPath(this.root, workspace.folder, this.ctx.settings.attachments);
         let path = "";

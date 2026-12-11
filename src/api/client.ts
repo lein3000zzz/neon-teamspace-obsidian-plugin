@@ -46,6 +46,8 @@ interface RequestOptions {
   json?: unknown;
   body?: ArrayBuffer;
   contentType?: string;
+  /** For a download, about how many bytes it brings. */
+  expectedBytes?: number | null;
 }
 
 /** A server's base URL without a trailing slash: `https://neon.example.com`. */
@@ -91,7 +93,12 @@ export class NeonClient {
     const attempt = async (): Promise<HttpResponse> => {
       const token = await this.credentials.accessToken();
       if (token === null) throw new NeonApiError(401, "signed_out", "Not signed in to Neon.");
-      const request = { url, method, headers: { ...headers, Authorization: `Bearer ${token}` } };
+      const request = {
+        url,
+        method,
+        headers: { ...headers, Authorization: `Bearer ${token}` },
+        ...(options.expectedBytes === undefined ? {} : { expectedBytes: options.expectedBytes }),
+      };
       try {
         return await this.http(body === undefined ? request : { ...request, body });
       } catch (error) {
@@ -304,11 +311,11 @@ export class NeonClient {
   }
 
   /** A file's bytes, from its URL on the server, `/api/v1/files/<id>`. */
-  async downloadFile(url: string): Promise<ArrayBuffer> {
+  async downloadFile(url: string, size: number | null = null): Promise<ArrayBuffer> {
     if (!url.startsWith("/api/v1/files/")) {
       throw new NeonApiError(400, "invalid_input", "Not a Neon file URL.");
     }
-    return (await this.send("GET", url, {})).body;
+    return (await this.send("GET", url, { expectedBytes: size })).body;
   }
 }
 
