@@ -334,6 +334,40 @@ describe("a device whose index is gone", () => {
   });
 });
 
+describe("a note a device with no index could not match", () => {
+  for (const answer of [null, "keep"] as const) {
+    it(`stays unmatched when renamed with no event${answer === null ? "" : ", left out of Neon"}`, async () => {
+      const neon = new FakeNeon();
+      const first = harness({ neon });
+      neon.addPage(first.workspace, { teamspace_id: first.teamspace }, "Kept", "Kept's text");
+      await first.engine.sync();
+      const vault = new MemoryVault();
+      for (const [path, value] of first.vault.files) vault.files.set(path, value);
+      for (const folder of first.vault.folders) vault.folders.add(folder);
+      await vault.write(`${GENERAL}/Mine.md`, "A note of mine alone\n");
+      const second = harness({ neon, vault, device: "device-2" });
+      const asked = await second.engine.sync();
+      expect(asked.ask).toEqual([
+        expect.objectContaining({ kind: "unmatched", path: `${GENERAL}/Mine.md` }),
+      ]);
+      if (answer !== null) await second.engine.resolve(asked.ask[0]!, answer);
+      second.restart();
+      await vault.rename(`${GENERAL}/Mine.md`, `${GENERAL}/Mine old.md`);
+
+      const result = await second.engine.sync();
+
+      expect(neon.count("createPage")).toBe(0);
+      expect(result.ask).toEqual(
+        answer === null
+          ? [expect.objectContaining({ kind: "unmatched", path: `${GENERAL}/Mine old.md` })]
+          : [],
+      );
+      await second.engine.sync();
+      expect(neon.count("createPage")).toBe(0);
+    });
+  }
+});
+
 describe("the vault's events", () => {
   it("are saved at once, and once more as a burst of them ends, a folder's moves together", async () => {
     const h = harness();

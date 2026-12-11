@@ -172,6 +172,11 @@ export interface SyncState {
    * moved or trashed since.
    */
   unmatched: string[];
+  /**
+   * The text of each note left unmatched, by its path, as its stamp: a note renamed with no
+   * event is followed by it, and stays unmatched.
+   */
+  unmatchedStamps?: Record<string, string>;
   /** Local files Neon refused as too large, at the size they had: not read again until it changes. */
   tooLarge: Array<{ path: string; size: number }>;
   /** The conflicts found and not yet dismissed, oldest first. */

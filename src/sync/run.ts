@@ -723,6 +723,7 @@ export class Run {
       }
       this.toTrash.clear();
     }
+    await this.followUnmatched(unindexed);
     for (const path of unindexed) this.unknown.add(path);
     // A note left unmatched that is gone, or synced now, is settled.
     state.unmatched = state.unmatched.filter((path) => unindexed.has(path));
@@ -803,6 +804,49 @@ export class Run {
         note.kind === "clean" && uploading ? { ...note, kind: "dirty" } : note,
       );
     }
+  }
+
+  /**
+   * Notes left unmatched, followed where a rename no event told of took them, by their text:
+   * one gone from its path is the one note Neon does not know that holds it now. Their texts
+   * are taken again, for the next sync to follow them by.
+   */
+  private async followUnmatched(unindexed: ReadonlySet<string>): Promise<void> {
+    const { state, vault } = this.ctx;
+    const stamps = { ...(state.unmatchedStamps ?? {}) };
+    const texts = new Map<string, string>();
+    const stampOf = async (path: string): Promise<string | null> => {
+      const known = texts.get(path);
+      if (known !== undefined) return known;
+      const text = await vault.read(path);
+      if (text === null) return null;
+      const stamp = await sha256(text);
+      texts.set(path, stamp);
+      return stamp;
+    };
+    const gone = state.unmatched.filter((path) => !unindexed.has(path));
+    if (gone.length > 0) {
+      const free = [...unindexed].filter((path) => !state.unmatched.includes(path));
+      for (const from of gone) {
+        const stamp = stamps[from];
+        if (stamp === undefined) continue;
+        const found: string[] = [];
+        for (const path of free) if ((await stampOf(path)) === stamp) found.push(path);
+        if (found.length !== 1) continue;
+        const to = found[0]!;
+        state.unmatched = state.unmatched.map((path) => (path === from ? to : path));
+        for (const item of state.ask)
+          if (item.kind === "unmatched" && item.path === from) item.path = to;
+        delete stamps[from];
+        free.splice(free.indexOf(to), 1);
+      }
+    }
+    const kept: Record<string, string> = {};
+    for (const path of state.unmatched) {
+      const stamp = unindexed.has(path) ? await stampOf(path) : null;
+      if (stamp !== null) kept[path] = stamp;
+    }
+    state.unmatchedStamps = kept;
   }
 
   /**
@@ -1383,6 +1427,9 @@ export class Run {
     for (const path of left) {
       if (!this.unknown.has(path)) continue;
       if (!state.unmatched.includes(path)) state.unmatched.push(path);
+      const text = texts.get(path);
+      if (text !== undefined)
+        state.unmatchedStamps = { ...state.unmatchedStamps, [path]: await sha256(text) };
       this.ask({ kind: "unmatched", pageId: `note:${path}`, path, title: stemOf(path) });
     }
   }
