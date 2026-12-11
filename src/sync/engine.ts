@@ -570,6 +570,20 @@ export class SyncEngine {
     await this.save();
   }
 
+  /**
+   * Whether a note moved out of the root folder moved since it was asked about: a rename the
+   * vault told of, not yet synced, or the note back where it synced, with the text it had.
+   */
+  private async movedSince(item: Extract<AskItem, { kind: "moved-out" }>): Promise<boolean> {
+    const state = this.state!;
+    if (state.events.some((event) => event.kind === "rename" && within(item.path, event.from)))
+      return true;
+    const entry = state.detached.find((other) => other.record.id === item.pageId);
+    if (entry === undefined || (await this.options.vault.exists(item.path))) return false;
+    const text = await this.options.vault.read(entry.record.path);
+    return text !== null && (await sha256(text)) === entry.record.stamp;
+  }
+
   /** The address of a workspace's page in Neon's web app, at a thread or block when given. */
   pageUrl(
     workspaceId: string | null,
@@ -946,6 +960,12 @@ export class SyncEngine {
       drop();
       await this.save();
       return;
+    }
+    if (item.kind === "moved-out" && (await this.movedSince(item))) {
+      // Moved back in, or on: the next sync settles the question, or asks it where the note is.
+      throw new Error(
+        `${item.title === "" ? "The note" : item.title} moved since this question was asked. Sync, and it is settled or asked again.`,
+      );
     }
     if (item.kind !== "moved-out") {
       // The question is about a note that is gone. Once it is back, or its page went another way

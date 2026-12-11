@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { AskChoice } from "../../src/sync/engine";
-import { harness } from "../fixtures/sync";
+import { harness, settle } from "../fixtures/sync";
 
 const GENERAL = "Neon/Acme/General";
 
@@ -56,4 +56,31 @@ describe("an answer to a question about a note that came back since", () => {
     expect(h.neon.textOf(id)).toContain("Teammate's line");
     expect(h.neon.pages.size).toBe(1);
   });
+});
+
+describe("an answer to a question about a note moved out that came back since", () => {
+  for (const how of ["with Obsidian's event", "while Obsidian was closed"] as const) {
+    it(`trashes nothing, and the note syncs as before: back ${how}`, async () => {
+      const h = harness();
+      const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Alpha", "Words");
+      await h.engine.sync();
+      await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+      h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+      await settle();
+      const asked = await h.engine.sync();
+      expect(asked.ask).toEqual([expect.objectContaining({ kind: "moved-out", pageId: id })]);
+      await h.vault.rename("Archive/Alpha.md", `${GENERAL}/Alpha.md`);
+      if (how === "with Obsidian's event") {
+        h.engine.noteRenamed("Archive/Alpha.md", `${GENERAL}/Alpha.md`);
+        await settle();
+      }
+
+      await expect(h.engine.resolve(asked.ask[0]!, "trash")).rejects.toThrow(/moved since/);
+      const result = await h.engine.sync();
+
+      expect(h.neon.pages.get(id)!.trashed).toBe(false);
+      expect(h.neon.count("createPage")).toBe(0);
+      expect(result.ask).toEqual([]);
+    });
+  }
 });
