@@ -332,6 +332,33 @@ describe("a note moved out of the root folder and back", () => {
     expect(result.ask).toEqual([expect.objectContaining({ kind: "moved-out", pageId: alpha })]);
     expect(h.neon.count("createPage")).toBe(1);
   });
+
+  it("syncs again as it did when moved back edited, while Obsidian was closed", async () => {
+    const h = harness();
+    const alpha = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Alpha",
+      "Alpha's text\n\nA second paragraph",
+    );
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    await settle();
+    await h.engine.sync();
+    h.restart();
+    await h.vault.rename("Archive/Alpha.md", `${GENERAL}/Alpha.md`);
+    await h.vault.write(
+      `${GENERAL}/Alpha.md`,
+      `${h.vault.text(`${GENERAL}/Alpha.md`)}\nAdded away\n`,
+    );
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(result.ask).toEqual([]);
+    expect(h.neon.textOf(alpha)).toContain("Added away");
+  });
 });
 
 describe("a note deleted as the plugin stopped, in its delete's grace", () => {

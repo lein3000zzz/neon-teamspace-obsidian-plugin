@@ -895,23 +895,32 @@ export class Run {
 
   /**
    * Notes moved out of the root folder and back where no event told of it, by Finder or while
-   * Obsidian was closed: found by their text, once gone from where they were moved out to, and
-   * syncing again as they did. A note there still is another one, a copy.
+   * Obsidian was closed: found by their text, or as the one note that reads as theirs edited,
+   * once gone from where they were moved out to, and syncing again as they did. A note there
+   * still is another one, a copy.
    */
   private async reattach(unindexed: Set<string>): Promise<void> {
     const { state, index, vault } = this.ctx;
     for (const entry of [...state.detached]) {
       const { record } = entry;
       if (index.page(record.id) !== null || (await vault.exists(entry.path))) continue;
-      const found: string[] = [];
+      let found: string[] = [];
+      const texts = new Map<string, string>();
       for (const path of unindexed) {
         const text = await vault.read(path);
         if (text === null) continue;
+        texts.set(path, text);
         if (
           (await sha256(text)) === record.stamp &&
           (text.trim() !== "" || stemOf(path) === stemOf(record.path))
         )
           found.push(path);
+      }
+      // Edited since: the one note that reads as it, as its base has it.
+      if (found.length === 0) {
+        const base = await this.ctx.bases.get(record.id, record.revision);
+        if (base !== null)
+          found = [...texts].filter(([, text]) => alike(base, text)).map(([path]) => path);
       }
       if (found.length !== 1) continue;
       const path = found[0]!;
