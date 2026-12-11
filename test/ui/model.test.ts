@@ -5,6 +5,7 @@ import type { AskItem, StoredConflict } from "../../src/sync/state";
 import { initialState, type PanelState } from "../../src/ui/controller";
 import {
   askChoices,
+  askText,
   conflictText,
   localDetail,
   menuScope,
@@ -148,6 +149,12 @@ describe("the words of the panel and the status bar", () => {
       "restore",
       "trash",
     ]);
+    expect(askChoices(item("moved-out")).map((choice) => choice.label)).toEqual([
+      "Leave the page in Neon",
+      "Bring Neon's copy back",
+      "Trash in Neon",
+    ]);
+    expect(askText(item("moved-out"))).toMatch(/your moved note stays yours/);
   });
 
   it("set out the first sync's numbers", () => {

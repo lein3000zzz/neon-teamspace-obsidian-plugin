@@ -204,7 +204,7 @@ export function askText(item: AskItem): string {
     case "deleted":
       return "You deleted this note with more than three others at once, as a folder's. Trash its page in Neon, for everyone, bring the note back, or stop syncing it?";
     case "moved-out":
-      return "You moved the note out of Neon's folder, so it no longer syncs. Trash the page in Neon too?";
+      return "You moved this note out of Neon's folder, so it no longer syncs. Bring Neon's copy back into Neon's folder (your moved note stays yours), leave the page in Neon, or trash it?";
     case "unmatched":
       return "This device had no record of this note, and no page in Neon holds what it does. It may be a note of a page renamed, moved or trashed in Neon since, or one never synced. Make a page of it?";
   }
@@ -233,8 +233,8 @@ export function askChoices(item: AskItem): Array<{ choice: AskChoice; label: str
       ];
     case "moved-out":
       return [
-        { choice: "keep", label: "Keep it here" },
-        { choice: "restore", label: "Sync it again" },
+        { choice: "keep", label: "Leave the page in Neon" },
+        { choice: "restore", label: "Bring Neon's copy back" },
         { choice: "trash", label: "Trash in Neon" },
       ];
     case "unmatched":
