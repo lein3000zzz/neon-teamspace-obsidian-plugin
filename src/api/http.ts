@@ -37,32 +37,50 @@ export const ANSWER_WAIT = 60_000;
 const DEFAULT_FILE = 50 * 1024 * 1024;
 
 /**
- * How long a request may take: a minute, and a second more for each 256 KiB it sends or, for a
- * file downloaded, is expected to bring.
+ * How many bytes a second a file is given to go at: 32 KiB, a slow phone's or ADSL line's
+ * uplink, at about 256 kbit/s.
+ */
+const FILE_RATE = 32 * 1024;
+
+/** The longest a file is waited for: Neon gives an upload 15 minutes, and a minute more. */
+const FILE_WAIT_MAX = 16 * 60_000;
+
+/**
+ * How long a request may take: a minute, and a second more for each 256 KiB of JSON it sends.
+ * A file uploaded, or downloaded, is given a minute and a second for each 32 KiB, up to the 16
+ * minutes Neon gives an upload, so a slow line carries it.
  */
 export function answerWait(request: HttpRequest): number {
-  const sent =
-    request.body === undefined
-      ? 0
-      : typeof request.body === "string"
-        ? request.body.length
-        : request.body.byteLength;
-  const file = request.method === "GET" && request.url.includes("/api/v1/files/");
-  const received = file ? (request.expectedBytes ?? DEFAULT_FILE) : 0;
-  return ANSWER_WAIT + Math.ceil((sent + received) / (256 * 1024)) * 1000;
+  const download = request.method === "GET" && request.url.includes("/api/v1/files/");
+  if (request.body instanceof ArrayBuffer || download) {
+    const bytes =
+      (request.body instanceof ArrayBuffer ? request.body.byteLength : 0) +
+      (download ? (request.expectedBytes ?? DEFAULT_FILE) : 0);
+    return Math.min(ANSWER_WAIT + Math.ceil(bytes / FILE_RATE) * 1000, FILE_WAIT_MAX);
+  }
+  const sent = typeof request.body === "string" ? request.body.length : 0;
+  return ANSWER_WAIT + Math.ceil(sent / (256 * 1024)) * 1000;
+}
+
+/** A request that got no answer within its wait, which may still be under way. */
+export class TimedOut extends Error {
+  constructor(seconds: number) {
+    super(`no answer within ${seconds} seconds`);
+    this.name = "TimedOut";
+  }
 }
 
 /**
  * The network with a limit on how long each request waits: one with no answer by then fails as
- * no answer does, and is sent again with its key where it has one, while the first, which cannot
- * be called back, may still arrive.
+ * no answer does, while the first, which cannot be called back, may still arrive. A sync does
+ * not send it again at once, beside it, but at the next sync, with its key where it has one.
  */
 export function limited(http: Http, timers: HttpTimers): Http {
   return (request) =>
     new Promise((resolve, reject) => {
       const wait = answerWait(request);
       const id = timers.setTimeout(() => {
-        reject(new Error(`no answer within ${Math.round(wait / 1000)} seconds`));
+        reject(new TimedOut(Math.round(wait / 1000)));
       }, wait);
       http(request).then(
         (response) => {

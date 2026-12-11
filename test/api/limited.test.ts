@@ -7,7 +7,7 @@ import { MemoryBases } from "../../src/sync/index-store";
 import { PathLinks } from "../../src/sync/links";
 import { SyncEngine } from "../../src/sync/engine";
 import { MemoryStateFiles, StateStore } from "../../src/sync/state";
-import { ManualTimers } from "../fixtures/sync";
+import { ManualTimers, harness } from "../fixtures/sync";
 import { MemoryVault } from "../fixtures/vault";
 
 /** A server that takes every request and never answers. */
@@ -49,21 +49,57 @@ describe("a request with no answer", () => {
     const error = await api.whoami().catch((thrown: unknown) => thrown);
     expect(error).toBeInstanceOf(NeonApiError);
     expect((error as NeonApiError).transient).toBe(true);
+    expect((error as NeonApiError).code).toBe("timed_out");
   });
 
-  it("waits longer for a large upload or download", () => {
+  it("waits for a file as long as a slow line takes, up to Neon's own limit", () => {
     const url = "https://neon.example.com/api/v1/files/f";
     expect(answerWait({ url, method: "GET", expectedBytes: 0 })).toBe(ANSWER_WAIT);
+    // 32 KiB a second, about 256 kbit/s.
     expect(answerWait({ url, method: "GET", expectedBytes: 10 * 1024 * 1024 })).toBe(
-      ANSWER_WAIT + 40_000,
+      ANSWER_WAIT + 320_000,
     );
-    expect(
+    const upload = (bytes: number) =>
       answerWait({
         url: "https://x/api/v1/pages/p/files",
         method: "POST",
-        body: new ArrayBuffer(512 * 1024),
+        body: new ArrayBuffer(bytes),
+      });
+    expect(upload(512 * 1024)).toBe(ANSWER_WAIT + 16_000);
+    // A 20 MiB file on a 1 Mbit/s uplink takes 160 seconds.
+    expect(upload(20 * 1024 * 1024)).toBeGreaterThan(160_000);
+    expect(upload(1024 * 1024 * 1024)).toBe(16 * 60_000);
+    // JSON is small: a minute, and a second for each 256 KiB.
+    expect(
+      answerWait({
+        url: "https://x/api/v1/pages/p/markdown",
+        method: "PATCH",
+        body: "x".repeat(512 * 1024),
       }),
     ).toBe(ANSWER_WAIT + 2_000);
+  });
+
+  it("is not sent again beside itself in the sync, as it may still be under way", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("big.pdf", new ArrayBuffer(1024));
+    await h.vault.write("Neon/Acme/General/Photos.md", "Text\n\n![[big.pdf]]\n");
+    let uploads = 0;
+    h.neon.uploadFile = () => {
+      uploads += 1;
+      return Promise.reject(
+        new NeonApiError(0, "timed_out", "Neon did not answer: no answer within 700 seconds"),
+      );
+    };
+
+    const result = await h.engine.sync();
+
+    expect(uploads).toBe(1);
+    expect(result.errors[0]!.message).toBe(
+      "Could not upload big.pdf: Neon did not answer: no answer within 700 seconds",
+    );
+    expect(h.neon.textOf(id)).toBe("Text");
   });
 
   it("ends the sync, and lets the next one run", async () => {

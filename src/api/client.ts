@@ -5,7 +5,7 @@
  */
 
 import { NeonApiError, retryAfter } from "./errors";
-import { jsonOf, multipartBody, type Http, type HttpResponse, type Method } from "./http";
+import { TimedOut, jsonOf, multipartBody, type Http, type HttpResponse, type Method } from "./http";
 import type {
   CreatePage,
   Database,
@@ -103,7 +103,9 @@ export class NeonClient {
         return await this.http(body === undefined ? request : { ...request, body });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        throw new NeonApiError(0, "unreachable", `Neon did not answer: ${reason}`);
+        // No answer in time: the request may still be under way, and is not sent again beside it.
+        const code = error instanceof TimedOut ? "timed_out" : "unreachable";
+        throw new NeonApiError(0, code, `Neon did not answer: ${reason}`);
       }
     };
     let response = await attempt();

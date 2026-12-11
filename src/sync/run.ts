@@ -437,8 +437,12 @@ export class Run {
       try {
         return await request();
       } catch (error) {
+        // One that got no answer in time may still be under way: sent again beside it, a
+        // large file would go twice at once, on a line already too slow for it. The next sync
+        // sends it again.
         const again =
           error instanceof NeonApiError &&
+          error.code !== "timed_out" &&
           (error.transient || error.code === "client_ref_in_progress") &&
           attempt < ATTEMPTS;
         if (!again) throw error;
