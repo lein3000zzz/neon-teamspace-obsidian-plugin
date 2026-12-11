@@ -7,11 +7,11 @@ Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-te
 ## Install the beta through BRAT
 
 1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from **Settings → Community plugins** and turn it on.
-2. Run **BRAT: Add a beta plugin for testing** from the command palette.
+2. Run **BRAT: Plugins: Add a beta plugin for testing (with or without version)** from the command palette.
 3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` and choose **Add plugin**. BRAT installs the newest release, betas included.
 4. Turn on **Neon Teamspace** under **Settings → Community plugins**.
 
-**BRAT: Check for updates to all beta plugins and UPDATE** brings a newer beta in, and BRAT can do it as Obsidian starts if you turn that on in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
+**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in, and BRAT can do it as Obsidian starts if you turn that on in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
 
 ## Set up
 
