@@ -179,6 +179,20 @@ describe("the first sync", () => {
     expect(await h.engine.knownWorkspaces()).toEqual([{ id: h.workspace, name: "Acme" }]);
   });
 
+  it("points a device signed in with an API token at the token, which has no Change access", async () => {
+    const h = harness();
+    h.settings.signIn = "token";
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");
+    await h.engine.sync();
+    h.neon.workspaceList.splice(0, 1);
+
+    const result = await h.engine.sync();
+
+    expect(result.errors.map((error) => error.message)).toEqual([
+      "Neon no longer lets this connection reach Acme. Paste a token that reaches it in Settings → Neon Teamspace, or turn it off there.",
+    ]);
+  });
+
   it("refuses a root folder that is not empty at first connect", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");

@@ -473,8 +473,11 @@ export class Run {
       const summary = summaries.find((entry) => entry.id === id);
       if (summary === undefined) {
         const name = state.workspaces.find((workspace) => workspace.id === id)?.name ?? id;
+        // Change access is the OAuth connection's; a token is pasted anew.
         this.error(
-          `Neon no longer lets this connection reach ${name}. Give it access again with Change access, or turn it off in Settings → Neon Teamspace.`,
+          settings.signIn === "token"
+            ? `Neon no longer lets this connection reach ${name}. Paste a token that reaches it in Settings → Neon Teamspace, or turn it off there.`
+            : `Neon no longer lets this connection reach ${name}. Give it access again with Change access, or turn it off in Settings → Neon Teamspace.`,
         );
         return [];
       }
