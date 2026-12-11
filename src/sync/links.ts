@@ -117,8 +117,10 @@ export class IndexLinks implements LinkIndex {
     if (path === null || path.toLowerCase().endsWith(".md")) return null;
     const records = this.index.filesAt(path);
     const pageId = this.context.pageId;
-    const own: FileRecord | undefined =
-      pageId === undefined ? records[0] : records.find((record) => record.pageId === pageId);
+    // A copy of the file as it was before it changed in the vault is no copy of it.
+    const own: FileRecord | undefined = records.find(
+      (record) => record.changed !== true && (pageId === undefined || record.pageId === pageId),
+    );
     if (own === undefined) {
       this.context.missingFile?.(path);
       return null;

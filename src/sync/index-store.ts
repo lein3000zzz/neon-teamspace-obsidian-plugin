@@ -67,6 +67,14 @@ export interface FileRecord {
   sha256: string;
   /** Whether the sync downloaded it; false for a file of the person's own it uploaded. */
   downloaded: boolean;
+  /** The file's size and time as the sync last wrote, uploaded or checked it. */
+  size?: number;
+  mtime?: number;
+  /**
+   * Whether the file changed in the vault since: the page's copy in Neon is the old one, and
+   * the file is uploaded again, as a new one, at the note's next merge.
+   */
+  changed?: boolean;
 }
 
 /** The index of what is synced, by id and by path. Paths compare exactly, case included. */

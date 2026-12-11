@@ -40,7 +40,7 @@ import { fileKind, fileRefs, nameWithExtension } from "./attachments";
 import type { SyncApi, SyncSettings } from "./engine";
 import { sha256 } from "./hash";
 import { alike } from "./likeness";
-import type { BaseStore, MemoryIndex, PageRecord, ParentKey } from "./index-store";
+import type { BaseStore, FileRecord, MemoryIndex, PageRecord, ParentKey } from "./index-store";
 import type { LinkResolver } from "./links";
 import { hiddenByOpenComment, pullNote, pushNote, sameAsBase, type NoteCodec } from "./notes";
 import type { OwnOps } from "./own-ops";
@@ -792,6 +792,8 @@ export class Run {
       }
     }
 
+    // Attachments changed in the vault since they synced: their notes send them again.
+    const changedFiles = await this.changedFiles();
     // How each synced note stands against its base. A look reads again only the notes changed
     // since the last look, and those open in an editor.
     const looks = this.ctx.looks;
@@ -827,10 +829,11 @@ export class Run {
             note,
           });
       }
-      // A file whose upload went without an answer is sent again, with its key, by a merge.
-      const uploading = state.inflight.some(
-        (entry) => entry.kind === "upload" && entry.pageId === record.id,
-      );
+      // A file whose upload went without an answer is sent again, with its key, by a merge,
+      // and so is one changed in the vault since it synced.
+      const uploading =
+        changedFiles.has(record.id) ||
+        state.inflight.some((entry) => entry.kind === "upload" && entry.pageId === record.id);
       this.notes.set(
         record.id,
         note.kind === "clean" && uploading ? { ...note, kind: "dirty" } : note,
@@ -970,6 +973,45 @@ export class Run {
     }
     for (const [, path] of pairs) this.unsure.delete(path);
     return pairs;
+  }
+
+  /**
+   * The pages whose attachments changed in the vault since they synced, told by each file's
+   * size and time, then its hash: their copies are marked changed, to be uploaded anew.
+   */
+  private async changedFiles(): Promise<Set<string>> {
+    const { index, vault } = this.ctx;
+    const pages = new Set<string>();
+    const byPath = new Map<string, FileRecord[]>();
+    for (const file of index.files()) {
+      if (file.changed === true) {
+        pages.add(file.pageId);
+        continue;
+      }
+      byPath.set(file.path, [...(byPath.get(file.path) ?? []), file]);
+    }
+    for (const [path, records] of byPath) {
+      const stat = await vault.stat(path);
+      if (stat === null) continue;
+      const known = records.find(
+        (record) => record.size !== undefined && record.mtime !== undefined,
+      );
+      if (known !== undefined && known.size === stat.size && known.mtime === stat.mtime) continue;
+      let changed = false;
+      if (known !== undefined) {
+        const bytes = await vault.readBinary(path);
+        changed = bytes !== null && (await sha256(bytes)) !== known.sha256;
+      }
+      for (const record of records) {
+        index.putFile(
+          changed
+            ? { ...record, changed: true }
+            : { ...record, size: stat.size, mtime: stat.mtime },
+        );
+        if (changed) pages.add(record.pageId);
+      }
+    }
+    return pages;
   }
 
   /** Whether a note changed since its base, and how. */
@@ -1843,7 +1885,15 @@ export class Run {
             break;
           }
         }
-        index.putFile({ url: ref.url, pageId, path, sha256: digest, downloaded: true });
+        const stat = await vault.stat(path);
+        index.putFile({
+          url: ref.url,
+          pageId,
+          path,
+          sha256: digest,
+          downloaded: true,
+          ...(stat === null ? {} : { size: stat.size, mtime: stat.mtime }),
+        });
         this.downloaded.add(ref.url);
       } catch (error) {
         this.error(`Could not download ${ref.name}: ${messageOf(error)}`, { pageId });
@@ -2696,7 +2746,8 @@ export class Run {
     for (const path of paths) {
       const name = nameOf(path);
       // Too large for this device, or for Neon at this size before: not read.
-      const length = (await vault.stat(path))?.size ?? null;
+      const stat = await vault.stat(path);
+      const length = stat?.size ?? null;
       if (length === null) continue;
       if (maxFileBytes !== undefined && length > maxFileBytes) {
         this.error(
@@ -2758,8 +2809,17 @@ export class Run {
         } else {
           // Refused for good: the next sync starts afresh. Anything else may have stored the
           // file, so the request stays written down, to be sent again with its key.
-          if (refused(error)) state.inflight = state.inflight.filter((item) => item !== entry);
-          else answered = false;
+          if (refused(error)) {
+            state.inflight = state.inflight.filter((item) => item !== entry);
+            // A file changed since it synced, refused: the page keeps the copy it has.
+            for (const old of index.filesAt(path))
+              if (old.pageId === record.id && old.changed === true)
+                index.putFile({
+                  ...old,
+                  changed: false,
+                  ...(stat === null ? {} : { size: stat.size, mtime: stat.mtime }),
+                });
+          } else answered = false;
           // Too large: not read again while it stays this size.
           if (error.status === 413)
             state.tooLarge = [
@@ -2780,6 +2840,7 @@ export class Run {
         path,
         sha256: uploaded.sha256,
         downloaded: false,
+        ...(stat === null ? {} : { size: stat.size, mtime: stat.mtime }),
       });
       state.inflight = state.inflight.filter((item) => item !== entry);
       this.result.attachments.uploaded += 1;
