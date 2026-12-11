@@ -248,3 +248,29 @@ describe("a note made just after one was deleted", () => {
     expect(h.neon.count("createPage")).toBe(0);
   });
 });
+
+describe("notes moved and edited while Obsidian was closed", () => {
+  it("follows a note renamed and edited, as one alone reads as it", async () => {
+    const h = harness();
+    const one = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "One",
+      "The first goal is speed.\n\nThe second goal is calm.",
+    );
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Other", "Something else entirely");
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await h.vault.write(
+      `${GENERAL}/Two.md`,
+      `${h.vault.text(`${GENERAL}/Two.md`)!.trimEnd()}\n\nAnd a third goal\n`,
+    );
+
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(h.neon.pages.get(one)!.title).toBe("Two");
+    expect(h.neon.textOf(one)).toContain("And a third goal");
+  });
+});

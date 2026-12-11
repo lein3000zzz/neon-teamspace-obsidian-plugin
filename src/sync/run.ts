@@ -163,6 +163,9 @@ const ATTEMPTS = 5;
 /** A create written down this long ago may have outlived its key, which Neon keeps a day. */
 const KEY_LIFETIME = 20 * 60 * 60 * 1000;
 
+/** How many pairs of a missing note and a new one a sync weighs for one edited and moved. */
+const ALIKE_PAIRS = 2_000;
+
 /** More deletes than this in one sync, or within a minute, ask before any is trashed. */
 export const MASS_DELETE = 3;
 
@@ -812,10 +815,11 @@ export class Run {
     missing: readonly PageRecord[],
     unindexed: ReadonlySet<string>,
   ): Promise<Array<[PageRecord, string]>> {
-    const notes: Array<{ path: string; stamp: string; empty: boolean }> = [];
+    const notes: Array<{ path: string; text: string; stamp: string; empty: boolean }> = [];
     for (const path of unindexed) {
       const text = await this.ctx.vault.read(path);
-      if (text !== null) notes.push({ path, stamp: await sha256(text), empty: text.trim() === "" });
+      if (text !== null)
+        notes.push({ path, text, stamp: await sha256(text), empty: text.trim() === "" });
     }
     const candidates = (record: PageRecord): string[] => {
       const same = notes.filter((note) => note.stamp === record.stamp);
@@ -833,6 +837,27 @@ export class Run {
       if (found.length !== 1) continue;
       const rivals = missing.filter((other) => choices.get(other.id)!.includes(found[0]!));
       if (rivals.length === 1) pairs.push([record, found[0]!]);
+    }
+    // Then notes renamed and edited while Obsidian was closed: one alone reads as the missing
+    // note edited, most of its words kept in their order, and is read so by no other.
+    const exact = new Set([...choices.values()].flat());
+    const records = missing.filter((record) => choices.get(record.id)!.length === 0);
+    const left = notes.filter((note) => !note.empty && !exact.has(note.path));
+    if (records.length > 0 && records.length * left.length <= ALIKE_PAIRS) {
+      const alikes = new Map<string, string[]>();
+      for (const record of records) {
+        const base = await this.ctx.bases.get(record.id, record.revision);
+        const found =
+          base === null ? [] : left.filter((note) => alike(base, note.text)).map((n) => n.path);
+        alikes.set(record.id, found);
+        for (const path of found) this.unsure.add(path);
+      }
+      for (const record of records) {
+        const found = alikes.get(record.id)!;
+        if (found.length !== 1) continue;
+        const rivals = records.filter((other) => alikes.get(other.id)!.includes(found[0]!));
+        if (rivals.length === 1) pairs.push([record, found[0]!]);
+      }
     }
     for (const [, path] of pairs) this.unsure.delete(path);
     return pairs;
