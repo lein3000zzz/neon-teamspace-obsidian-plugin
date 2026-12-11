@@ -349,3 +349,25 @@ describe("the words of a sync", () => {
     );
   });
 });
+
+describe("a link written as a path, as its name is two pages'", () => {
+  it("still names its page once Neon renamed the teamspace, in a note edited meanwhile", async () => {
+    const h = harness();
+    const roadmap = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Ours");
+    const other = h.neon.addTeamspace(h.workspace, "Other");
+    h.neon.addPage(h.workspace, { teamspace_id: other }, "Roadmap", "Theirs");
+    const b = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "B", "x");
+    h.neon.edit(b, `See @[Roadmap](page:${roadmap})`);
+    await h.engine.sync();
+    expect(h.vault.text("Neon/Acme/General/B.md")).toBe("See [[Neon/Acme/General/Roadmap]]\n");
+    h.neon.renameTeamspace(h.teamspace, "Team");
+    await h.vault.write(
+      "Neon/Acme/General/B.md",
+      "See [[Neon/Acme/General/Roadmap]]\n\nA line of mine\n",
+    );
+
+    await h.engine.sync();
+
+    expect(h.neon.textOf(b)).toBe(`See @[Roadmap](page:${roadmap})\n\nA line of mine`);
+  });
+});

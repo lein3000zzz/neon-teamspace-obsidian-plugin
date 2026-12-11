@@ -1303,7 +1303,16 @@ export class Run {
       this.applyRename(from, to, true);
       for (const record of this.ctx.index.pages()) {
         if (within(record.path, to)) {
-          this.ctx.index.putPage({ ...record, syncedPath: record.path });
+          // Where it was, for links written before, as in a note changed meanwhile.
+          const before = `${from}${record.path.slice(to.length)}`;
+          this.ctx.index.putPage({
+            ...record,
+            syncedPath: record.path,
+            formerPaths: [before, ...record.formerPaths.filter((path) => path !== before)].slice(
+              0,
+              5,
+            ),
+          });
           this.moved.add(record.id);
         }
       }
