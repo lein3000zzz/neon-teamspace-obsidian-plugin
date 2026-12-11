@@ -456,6 +456,30 @@ describe("the panel's view", () => {
   });
 });
 
+describe("the panel in a sidebar collapsed, then opened", () => {
+  it("looks at the vault's changes made meanwhile once the sidebar opens", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Alpha", "a");
+    await h.engine.sync();
+    const ui = new SyncController(h.engine, { notify: () => undefined, now: () => NOW });
+    const view = new NeonPanelView({} as never, ui, recorder().actions, () => NOW);
+    await view.onOpen();
+    const container = view.containerEl as unknown as FakeElement;
+    const root = view.contentEl as unknown as FakeElement;
+    await vi.waitFor(() => expect(root.textContent).toContain("Nothing changed here"));
+    // Collapsed, the panel is not shown; a change waits for it to be.
+    container.hidden = true;
+    await h.vault.write(`${GENERAL}/Alpha.md`, "a\n\nmore\n");
+    expect(ui.vaultChanged()).toBe(false);
+
+    // Opening the sidebar fires neither layout-change nor active-leaf-change, only a resize.
+    container.hidden = false;
+    view.onResize();
+
+    await vi.waitFor(() => expect(root.textContent).toContain("Alpha"));
+  });
+});
+
 describe("the first sync's question", () => {
   it("sets out the counts, and answers Sync or Cancel", () => {
     const answers: boolean[] = [];

@@ -62,6 +62,15 @@ export class NeonPanelView extends ItemView {
     return Promise.resolve();
   }
 
+  /**
+   * The view's size changed, as when the sidebar it is in opens: that fires neither
+   * layout-change nor active-leaf-change, so the panel looks at the vault if it changed while
+   * the panel was hidden.
+   */
+  override onResize(): void {
+    this.controller.revealed();
+  }
+
   /** Draws the panel from the controller's state. */
   draw(): void {
     this.status = renderPanel(

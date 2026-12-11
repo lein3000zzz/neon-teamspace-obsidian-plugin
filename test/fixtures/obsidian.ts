@@ -35,6 +35,9 @@ export class ItemView {
   onClose(): Promise<void> {
     return Promise.resolve();
   }
+
+  /** Obsidian calls it when the view's size changes, as its sidebar opens. */
+  onResize(): void {}
 }
 
 export class Modal {

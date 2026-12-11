@@ -109,7 +109,7 @@ describe("the Neon panel", function () {
     assert.equal(await stale(), false);
   });
 
-  it("bug: opening a collapsed sidebar fires no layout-change or active-leaf-change, so the panel keeps listing the vault's changes from before", async function () {
+  it("looks at the vault again once a collapsed sidebar opens, which fires neither layout-change nor active-leaf-change", async function () {
     // A collapsed sidebar hides the panel too, and opening the sidebar shows it again.
     await browser.executeObsidian(({ app }) => app.workspace.rightSplit.collapse());
     await until(
