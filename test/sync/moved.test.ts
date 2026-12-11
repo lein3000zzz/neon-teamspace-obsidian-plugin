@@ -274,3 +274,62 @@ describe("notes moved and edited while Obsidian was closed", () => {
     expect(h.neon.textOf(one)).toContain("And a third goal");
   });
 });
+
+describe("a note moved out of the root folder and back", () => {
+  for (const how of ["while Obsidian was closed", "by Finder while it runs"] as const) {
+    it(`syncs again as it did, back ${how}`, async () => {
+      const h = harness();
+      const alpha = h.neon.addPage(
+        h.workspace,
+        { teamspace_id: h.teamspace },
+        "Alpha",
+        "Alpha's text",
+      );
+      await h.engine.sync();
+      h.engine.own.clear();
+      await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+      h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+      await settle();
+      const out = await h.engine.sync();
+      expect(out.ask).toEqual([expect.objectContaining({ kind: "moved-out", pageId: alpha })]);
+      h.restart();
+      await h.engine.load();
+      await h.vault.rename("Archive/Alpha.md", `${GENERAL}/Alpha.md`);
+      if (how === "by Finder while it runs") {
+        h.engine.noteDeleted("Archive/Alpha.md");
+        h.engine.noteCreated(`${GENERAL}/Alpha.md`);
+        await settle();
+      }
+
+      const result = await h.engine.sync();
+
+      expect(h.neon.count("createPage")).toBe(0);
+      expect(result.ask).toEqual([]);
+      expect(h.neon.pages.get(alpha)!.trashed).toBe(false);
+      await h.vault.write(`${GENERAL}/Alpha.md`, "Alpha's text, edited\n");
+      await h.engine.sync();
+      expect(h.neon.textOf(alpha)).toBe("Alpha's text, edited");
+    });
+  }
+
+  it("stays out while its moved-out note is still there, a copy back in being another note", async () => {
+    const h = harness();
+    const alpha = h.neon.addPage(
+      h.workspace,
+      { teamspace_id: h.teamspace },
+      "Alpha",
+      "Alpha's text",
+    );
+    await h.engine.sync();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, "Archive/Alpha.md");
+    await settle();
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/Alpha copy.md`, h.vault.text("Archive/Alpha.md")!);
+
+    const result = await h.engine.sync();
+
+    expect(result.ask).toEqual([expect.objectContaining({ kind: "moved-out", pageId: alpha })]);
+    expect(h.neon.count("createPage")).toBe(1);
+  });
+});

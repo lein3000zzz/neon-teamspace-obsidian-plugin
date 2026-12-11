@@ -675,6 +675,7 @@ export class Run {
       (path) => isNote(path) && !attachmentFolders.some((folder) => within(path, folder)),
     );
     const unindexed = new Set(notes.filter((path) => index.pageAt(path) === null));
+    if (unindexed.size > 0) await this.reattach(unindexed);
 
     // Notes not where the index has them: moved while Obsidian was closed, or gone. One the
     // person deleted is gone: a move Obsidian saw as a delete was found as its note was made.
@@ -801,6 +802,38 @@ export class Run {
         record.id,
         note.kind === "clean" && uploading ? { ...note, kind: "dirty" } : note,
       );
+    }
+  }
+
+  /**
+   * Notes moved out of the root folder and back where no event told of it, by Finder or while
+   * Obsidian was closed: found by their text, once gone from where they were moved out to, and
+   * syncing again as they did. A note there still is another one, a copy.
+   */
+  private async reattach(unindexed: Set<string>): Promise<void> {
+    const { state, index, vault } = this.ctx;
+    for (const entry of [...state.detached]) {
+      const { record } = entry;
+      if (index.page(record.id) !== null || (await vault.exists(entry.path))) continue;
+      const found: string[] = [];
+      for (const path of unindexed) {
+        const text = await vault.read(path);
+        if (text === null) continue;
+        if (
+          (await sha256(text)) === record.stamp &&
+          (text.trim() !== "" || stemOf(path) === stemOf(record.path))
+        )
+          found.push(path);
+      }
+      if (found.length !== 1) continue;
+      const path = found[0]!;
+      unindexed.delete(path);
+      index.putPage({ ...record, path });
+      state.unlinked = state.unlinked.filter((id) => id !== record.id);
+      state.ask = state.ask.filter(
+        (item) => !(item.kind === "moved-out" && item.pageId === record.id),
+      );
+      state.detached = state.detached.filter((other) => other !== entry);
     }
   }
 
