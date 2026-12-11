@@ -2224,13 +2224,12 @@ export class Run {
   ): Promise<RemotePage | null> {
     const { state, index } = this.ctx;
     if (this.ctx.now() - request.at > KEY_LIFETIME) {
-      const parent = placeParent(request.place);
       const holding: RemotePage[] = [];
-      // An empty page is any empty page: none is taken for the create's.
+      // An empty page is any empty page: none is taken for the create's. One that holds what
+      // the create sent is its page, wherever a teammate moved it, or whatever they named it.
       if (request.markdown.trim() !== "") {
         for (const page of Object.values(workspace.pages)) {
-          if (page.title !== request.title || page.parent !== parent || page.trashed) continue;
-          if (index.page(page.id) !== null) continue;
+          if (page.trashed || page.kind !== "page" || index.page(page.id) !== null) continue;
           const read = await this.markdown(page.id).catch(() => null);
           if (read !== null && sameAsBase(request.markdown, read.markdown)) holding.push(page);
         }

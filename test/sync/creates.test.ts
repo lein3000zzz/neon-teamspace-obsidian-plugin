@@ -188,6 +188,25 @@ describe("a create whose answer was lost", () => {
   });
 });
 
+describe("a create whose answer was lost, its key maybe forgotten since", () => {
+  it("finds its page by what it holds, wherever a teammate moved it or whatever they named it", async () => {
+    const h = await lostCreate();
+    const made = titled(h, "New")[0]!;
+    const existing = titled(h, "Existing")[0]!;
+    h.neon.rename(made.id, "Renamed by a teammate");
+    h.neon.move(made.id, { parent_id: existing.id });
+    h.timers.now += 21 * 60 * 60 * 1000;
+
+    await h.engine.sync();
+    const again = await h.engine.sync();
+
+    expect(h.neon.count("createPage")).toBe(5);
+    expect([...h.neon.pages.values()].filter((page) => !page.trashed)).toHaveLength(2);
+    expect(again.pulled).toEqual([]);
+    expect(again.pushed).toEqual([]);
+  });
+});
+
 describe("a create that never reached Neon, its key maybe forgotten", () => {
   /** A note whose create never reached Neon, and, past the key's day, a teammate's page alike. */
   async function neverMade(edit: boolean): Promise<{ h: Harness; theirs: string }> {
