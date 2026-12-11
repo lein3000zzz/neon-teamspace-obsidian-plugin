@@ -188,6 +188,11 @@ export class Run {
   private readonly unknown = new Set<string>();
   /** Synced pages whose notes were deleted and whose grace passed. */
   private readonly toTrash = new Set<string>();
+  /**
+   * Notes Neon does not know that hold the text of a missing note, which could not be told
+   * apart: none becomes a page while the question about the missing notes is open.
+   */
+  private readonly unsure = new Set<string>();
   /** Synced pages whose notes were deleted, their grace passed or not, and where from. */
   private readonly gone = new Set<string>();
   private readonly deletedFrom = new Map<string, string>();
@@ -572,17 +577,13 @@ export class Run {
     );
     const unindexed = new Set(notes.filter((path) => index.pageAt(path) === null));
 
-    // Notes not where the index has them: moved while Obsidian was closed, or gone.
-    const missing = index.pages().filter((record) => !present.has(record.path));
+    // Notes not where the index has them: moved while Obsidian was closed, or gone. One the
+    // person deleted is gone: a move Obsidian saw as a delete was found as its note was made.
+    const missing = index
+      .pages()
+      .filter((record) => !present.has(record.path) && !this.gone.has(record.id));
     if (missing.length > 0 && unindexed.size > 0) {
-      const byStamp = new Map<string, string>();
-      for (const path of unindexed) {
-        const text = await vault.read(path);
-        if (text !== null) byStamp.set(await sha256(text), path);
-      }
-      for (const record of missing) {
-        const found = byStamp.get(record.stamp);
-        if (found === undefined || !unindexed.has(found)) continue;
+      for (const [record, found] of await this.pairMoved(missing, unindexed)) {
         unindexed.delete(found);
         this.applyRename(record.path, found);
       }
@@ -648,6 +649,43 @@ export class Run {
         note.kind === "clean" && uploading ? { ...note, kind: "dirty" } : note,
       );
     }
+  }
+
+  /**
+   * The notes missing from where the index has them, each paired with a note Neon does not
+   * know that holds the same text: one moved while Obsidian was closed. A pair is made only
+   * when neither side could be paired with another, the same name deciding between notes of one
+   * text; an empty note pairs by its name alone. A note that could be one of several stays
+   * unpaired, and is not made a page while the question about the missing ones is open.
+   */
+  private async pairMoved(
+    missing: readonly PageRecord[],
+    unindexed: ReadonlySet<string>,
+  ): Promise<Array<[PageRecord, string]>> {
+    const notes: Array<{ path: string; stamp: string; empty: boolean }> = [];
+    for (const path of unindexed) {
+      const text = await this.ctx.vault.read(path);
+      if (text !== null) notes.push({ path, stamp: await sha256(text), empty: text.trim() === "" });
+    }
+    const candidates = (record: PageRecord): string[] => {
+      const same = notes.filter((note) => note.stamp === record.stamp);
+      // Each could be the missing note: none is made a page while that is unsure.
+      for (const note of same) this.unsure.add(note.path);
+      const named = same.filter((note) => stemOf(note.path) === stemOf(record.path));
+      // Empty notes are alike: only the name tells them apart.
+      if (same.some((note) => note.empty)) return named.map((note) => note.path);
+      return (same.length > 1 ? named : same).map((note) => note.path);
+    };
+    const choices = new Map(missing.map((record) => [record.id, candidates(record)]));
+    const pairs: Array<[PageRecord, string]> = [];
+    for (const record of missing) {
+      const found = choices.get(record.id)!;
+      if (found.length !== 1) continue;
+      const rivals = missing.filter((other) => choices.get(other.id)!.includes(found[0]!));
+      if (rivals.length === 1) pairs.push([record, found[0]!]);
+    }
+    for (const [, path] of pairs) this.unsure.delete(path);
+    return pairs;
   }
 
   /** Whether a note changed since its base, and how. */
@@ -1471,6 +1509,10 @@ export class Run {
     );
     for (const path of paths) {
       if (waiting.has(path)) continue;
+      if (this.unsure.has(path)) {
+        this.result.waiting.push(path);
+        continue;
+      }
       this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
       const place = this.placeOf(path, null);
       if (place === null || place.parent === null) {

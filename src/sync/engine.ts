@@ -17,7 +17,7 @@ import { MemoryIndex, type BaseStore, type PageRecord } from "./index-store";
 import type { LinkResolver } from "./links";
 import { OwnOps } from "./own-ops";
 import { pullNote } from "./notes";
-import { isNote, within } from "./paths";
+import { isNote, stemOf, within } from "./paths";
 import {
   emptyResult,
   type FirstSyncPlan,
@@ -495,13 +495,17 @@ export class SyncEngine {
       const text = await this.options.vault.read(path);
       if (text === null) return;
       const stamp = await sha256(text);
-      for (const event of pending) {
-        if (event.kind !== "delete") continue;
-        if (this.deletedRecord(event)?.stamp !== stamp) continue;
-        this.cancelDelete((other) => other === event);
-        this.state!.events.push({ kind: "rename", from: event.path, to: path, at: this.now() });
-        return;
-      }
+      // Only the one deleted note it can be: an empty note is any empty note but by its name.
+      const matches = pending.filter(
+        (event) =>
+          event.kind === "delete" &&
+          this.deletedRecord(event)?.stamp === stamp &&
+          (text.trim() !== "" || stemOf(event.path) === stemOf(path)),
+      );
+      if (matches.length !== 1) return;
+      const event = matches[0]! as Extract<LocalEvent, { kind: "delete" }>;
+      this.cancelDelete((other) => other === event);
+      this.state!.events.push({ kind: "rename", from: event.path, to: path, at: this.now() });
     });
   }
 
