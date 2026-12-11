@@ -165,6 +165,26 @@ describe("the first sync", () => {
     expect(h.plans).toHaveLength(2);
   });
 
+  it("binds no new empty note to a teammate's new empty page at its path", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");
+    await h.engine.sync();
+    const theirs = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Untitled", "");
+    await h.vault.write("Neon/Acme/General/Untitled.md", "");
+
+    await h.engine.sync();
+    expect(h.vault.text("Neon/Acme/General/Untitled.md")).toBe("");
+    await h.vault.write("Neon/Acme/General/Untitled.md", "My private thoughts\n");
+    await h.engine.sync();
+
+    expect(h.neon.textOf(theirs)).toBe("");
+    expect(h.neon.count("createPage")).toBe(1);
+    const own = [...h.neon.pages.values()].find(
+      (page) => page.id !== theirs && page.title === "Untitled",
+    );
+    expect(h.neon.textOf(own!.id)).toBe("My private thoughts");
+  });
+
   it("names a chosen workspace the connection no longer reaches", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");

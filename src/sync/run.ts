@@ -1409,7 +1409,9 @@ export class Run {
         continue;
       }
       const pushed = pushNote(this.codec, text, page.markdown, path, id);
-      if (sameAsBase(pushed, page.markdown)) {
+      // Empty notes are alike: after a device's first sync, an empty note where a new empty page
+      // goes is the person's own, made as the page was.
+      if (sameAsBase(pushed, page.markdown) && (fresh || text.trim() !== "")) {
         this.unknown.delete(path);
         index.putPage(this.newRecord(id, workspace.id, remote, path, page, await sha256(text)));
         await this.ctx.bases.put(id, page.revision, page.markdown);
