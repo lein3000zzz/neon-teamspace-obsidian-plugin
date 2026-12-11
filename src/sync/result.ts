@@ -46,6 +46,11 @@ export interface CopyConflict {
   path: string;
   /** Where the note's version was kept; absent for a rename both made, which keeps nothing. */
   copy?: string;
+  /**
+   * For an older text come back, the note as the sync then wrote it, Neon's version: what the
+   * person's version is sent over later, keeping what came after it.
+   */
+  written?: string;
   reason:
     "no-base" | "base-unrelated" | "view-only" | "trashed" | "gone" | "renamed-both" | "stale";
 }

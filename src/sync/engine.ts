@@ -18,7 +18,7 @@ import { MemoryIndex, type BaseStore, type PageRecord } from "./index-store";
 import type { LinkResolver } from "./links";
 import { OwnOps } from "./own-ops";
 import { pullNote } from "./notes";
-import { textChanges } from "./text-diff";
+import { mergeTexts, textChanges } from "./text-diff";
 import { isNote, stemOf, within } from "./paths";
 import {
   emptyResult,
@@ -576,17 +576,23 @@ export class SyncEngine {
     if (text === null) throw new Error(`Your version is gone from ${conflict.copy}.`);
     const open = vault.openNote(record.path);
     const current = open === null ? await vault.read(record.path) : open.text();
-    if (current === null || (await sha256(current)) !== record.stamp)
-      throw new Error(`${record.path} changed since. Put your version in by hand.`);
+    const changed = new Error(`${record.path} changed since. Put your version in by hand.`);
+    if (current === null) throw changed;
+    // The person's version, over the note as the sync wrote it then: what Neon brought, or the
+    // person typed, since stays. A conflict kept without that text is sent only over it.
+    let next: string | null = text;
+    if (conflict.written === undefined) {
+      if ((await sha256(current)) !== record.stamp) throw changed;
+    } else if (current !== conflict.written) next = mergeTexts(conflict.written, text, current);
+    if (next === null) throw changed;
     // It is the person's text from now on, which a sync sends.
-    const stamp = await sha256(text);
+    const stamp = await sha256(next);
     this.index.putPage({
       ...record,
       previousStamps: record.previousStamps.filter((entry) => !stamp.startsWith(entry)),
     });
-    if (open !== null) open.apply(textChanges(current, text));
-    else if (!(await vault.write(record.path, text, current)))
-      throw new Error(`${record.path} changed since. Put your version in by hand.`);
+    if (open !== null) open.apply(textChanges(current, next));
+    else if (!(await vault.write(record.path, next, current))) throw changed;
     state.conflicts = state.conflicts.filter((entry) => entry.id !== id);
     this.paths = null;
     await this.save();

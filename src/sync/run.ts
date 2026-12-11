@@ -1765,7 +1765,7 @@ export class Run {
       if (!this.pushes) this.result.waiting.push(record.path);
       return;
     }
-    let previous: string | null = note.text;
+    const text = pullNote(this.codec, page.markdown, note.text, record.path, record.id);
     if (note.kind === "no-base" || note.kind === "stale") {
       const pushed = pushNote(this.codec, note.text, page.markdown, record.path, record.id);
       if (!sameAsBase(pushed, page.markdown)) {
@@ -1776,11 +1776,10 @@ export class Run {
           path: record.path,
           copy,
           reason: note.kind === "stale" ? "stale" : "no-base",
+          ...(note.kind === "stale" ? { written: text } : {}),
         });
       }
-      previous = note.text;
     }
-    const text = pullNote(this.codec, page.markdown, previous, record.path, record.id);
     if (!(await this.writeNote(record.path, text, note.text))) {
       // Typed in meanwhile: Neon's change waits, with the note's, for the next sync.
       this.result.waiting.push(record.path);
