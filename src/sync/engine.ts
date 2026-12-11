@@ -516,6 +516,21 @@ export class SyncEngine {
         (entry) => !(entry.kind === item.kind && entry.pageId === item.pageId),
       );
     };
+    if (item.kind !== "moved-out") {
+      // The question is about a note that is gone. Once it is back, or its page went another way
+      // since, the question is settled, and the next sync takes the note as it finds it: neither
+      // the index, the bases nor Neon change here.
+      const record = this.index.page(item.pageId);
+      if (
+        record === null ||
+        record.path !== item.path ||
+        (await this.options.vault.exists(item.path))
+      ) {
+        drop();
+        await this.save();
+        return;
+      }
+    }
     if (choice === "trash") {
       if (api === null) throw new Error("Connect this device to Neon first.");
       try {
@@ -547,7 +562,9 @@ export class SyncEngine {
         };
         const note = pullNote(codec, page.markdown, null, record.path, record.id);
         this.own.create(record.path);
-        await this.options.vault.write(record.path, note, null);
+        // Only where no note is: a note there is the person's, which the next sync merges.
+        if (!(await this.options.vault.write(record.path, note, null)))
+          throw new Error(`A note is at ${record.path}; sync to settle it.`);
         await this.options.bases.put(item.pageId, page.revision, page.markdown);
         await this.options.bases.prune(item.pageId, page.revision);
         this.index.putPage({
