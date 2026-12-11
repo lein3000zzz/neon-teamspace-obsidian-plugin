@@ -168,6 +168,27 @@ describe("a create whose answer was lost", () => {
 });
 
 describe("a create whose page Neon moved before its answer came", () => {
+  it("is pulled as Neon's once, and the note it was made from kept as a copy", async () => {
+    const h = await lostCreate();
+    const parent = h.neon.pageByTitle("Existing")!.id;
+    const made = titled(h, "New")[0]!.id;
+    h.neon.move(made, { parent_id: parent });
+    // Still no answer: the page comes in as Neon's, under the page Neon put it.
+    for (let i = 0; i < 5; i += 1) h.neon.fault("createPage", { kind: "lose" });
+    await h.engine.sync();
+
+    const result = await h.engine.sync();
+    await h.engine.sync();
+
+    expect(titled(h, "New")).toHaveLength(1);
+    expect(h.vault.notes(GENERAL)).toEqual([
+      `${GENERAL}/Existing.md`,
+      `${GENERAL}/Existing/New.md`,
+    ]);
+    expect(result.conflicts).toEqual([expect.objectContaining({ pageId: made })]);
+    expect(h.vault.text(h.vault.notes("Neon conflicts")[0]!)).toBe("Fresh\n");
+  });
+
   it("is followed into a sync of one note alone, under the name the note has now", async () => {
     const h = await lostCreate();
     // Renamed while Obsidian was closed.

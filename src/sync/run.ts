@@ -1801,8 +1801,29 @@ export class Run {
     request: CreateRequest,
     remote: RemotePage,
   ): Promise<void> {
-    const { api, state, index, bases } = this.ctx;
+    const { api, state, index, bases, vault } = this.ctx;
     const path = request.path;
+    const known = index.page(remote.id);
+    if (known !== null) {
+      // A sync before pulled the page as Neon's, which moved or renamed it before the create
+      // was answered: its note is that page's. The note the request was made from is kept as a
+      // copy, and goes, rather than making the page twice.
+      const text = (await this.readNote(path)) ?? "";
+      const copy = await this.conflictCopy(path, text);
+      this.ctx.own.delete(path);
+      await vault.trash(path);
+      this.unknown.delete(path);
+      state.inflight = state.inflight.filter((entry) => entry !== request);
+      this.result.conflicts.push({
+        kind: "copy",
+        pageId: remote.id,
+        path: known.path,
+        copy,
+        reason: "no-base",
+      });
+      await this.save();
+      return;
+    }
     const page = await this.retry(() => api.pageMarkdown(remote.id));
     this.read.set(remote.id, page);
     workspace.pages[remote.id] = workspace.pages[remote.id] ?? remote;
