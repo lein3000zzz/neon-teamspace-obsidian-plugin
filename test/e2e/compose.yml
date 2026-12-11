@@ -1,0 +1,49 @@
+# The end-to-end tests' machine, added to the integration test's Neon (test/integration/
+# compose.yml): Obsidian under a virtual display, driven by WebdriverIO, in the same network as
+# Neon, which it reaches at http://web. scripts/e2e.ts starts both under a project name of its
+# own, with the repository root as the project directory, and removes them afterwards. The
+# Obsidian versions it downloads and the packages it installs stay in a volume of their own,
+# which outlives the project.
+services:
+  obsidian:
+    build:
+      context: test/e2e
+    image: ${NEON_E2E_IMAGE:-neon-teamspace-obsidian-e2e:local}
+    depends_on:
+      server:
+        condition: service_healthy
+      web:
+        condition: service_started
+    init: true
+    # Chromium keeps its shared memory here; Docker's default 64 MB is too small for it.
+    shm_size: 1gb
+    working_dir: /work
+    command: ["sh", "test/e2e/run.sh"]
+    environment:
+      NEON_E2E_URL: http://web
+      # The server itself, behind no proxy, for the tests' sign-ins: see test/e2e/support/neon.ts.
+      NEON_E2E_SERVER: http://server:8080
+      # The address Neon was told it is served at, which a browser session's Origin must name.
+      NEON_E2E_ORIGIN: http://127.0.0.1:${NEON_PORT:?set NEON_PORT}
+      NEON_E2E_PORT: ${NEON_PORT:?set NEON_PORT}
+      NEON_E2E_ADMIN_EMAIL: ${NEON_ADMIN_EMAIL:?set NEON_ADMIN_EMAIL}
+      NEON_E2E_ADMIN_PASSWORD: ${NEON_ADMIN_PASSWORD:?set NEON_ADMIN_PASSWORD}
+      OBSIDIAN_VERSIONS: ${OBSIDIAN_VERSIONS:-earliest/earliest latest/latest}
+      OBSIDIAN_MOBILE_VERSIONS: ${OBSIDIAN_MOBILE_VERSIONS-latest/latest}
+      E2E_INSTANCES: ${E2E_INSTANCES:-3}
+      E2E_SPEC: ${E2E_SPEC:-}
+      OBSIDIAN_CACHE: /cache/obsidian
+      BUN_INSTALL_CACHE_DIR: /cache/bun
+      E2E_SCREENS: /screens
+      CI: ${CI:-}
+    volumes:
+      - .:/work
+      # The packages for Linux, apart from the checkout's own.
+      - /work/node_modules
+      - cache:/cache
+      - ${E2E_SCREENS:?set E2E_SCREENS}:/screens
+
+volumes:
+  cache:
+    name: ${NEON_E2E_CACHE:-neon-teamspace-obsidian-e2e-cache}
+    external: true

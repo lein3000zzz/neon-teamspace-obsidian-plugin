@@ -25,7 +25,7 @@ To try the plugin, link or copy `main.js`, `manifest.json` and `styles.css` into
 | `src/obsidian`                                                                               | The engine's interfaces over Obsidian: the Vault, FileManager, Editor and MetadataCache, IndexedDB, and the plugin's folder.                     |
 | `src/settings.ts`, `src/store.ts`, `src/connection.ts`, `src/settings-tab.ts`, `src/main.ts` | The settings, where they and each device's credentials are kept, the one connection to the server, the settings tab, and the plugin's lifecycle. |
 | `test`                                                                                       | The Vitest tests, their fixtures, and the round-trip corpus in `test/corpus`.                                                                    |
-| `scripts`                                                                                    | The corpus tools, the install check, the integration run, and the release's version check.                                                       |
+| `scripts`                                                                                    | The corpus tools, the install check, the integration and end-to-end runs, and the release's version check.                                       |
 
 Everything outside `src/obsidian`, `src/ui`, `src/settings-tab.ts`, `src/main.ts` and `src/api/request-url.ts` runs without Obsidian, so the tests reach it directly. The engine's tests run it over a vault in memory and a Neon in memory, `test/fixtures`, and `test/sync/matrix.test.ts` runs random changes on both sides, with syncs of everything and of one note or folder, against what a sync must never do: lose a paragraph, put one paragraph in two pages, or trash a page nobody deleted. Its changes include notes moved out of Neon's folder and back, renamed while Obsidian is closed, deleted with another renamed onto their name, and empty; its Neon loses answers, and answers with server errors once the work is done. `SEEDS`, `FROM` and `STEPS` make its search longer:
 
@@ -48,6 +48,22 @@ NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:
 ```
 
 It needs Docker. Without a server the test is skipped, so `make check` passes without one.
+
+## The end-to-end tests
+
+`test/e2e` runs the plugin in a real Obsidian against a throwaway Neon Teamspace, from the same images as the integration test:
+
+```sh
+NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:local make e2e
+```
+
+`scripts/e2e.ts` starts Neon as `make integration` does, and beside it, in Neon's network, a Linux container from `test/e2e/Dockerfile` with a virtual display. There [WebdriverIO](https://webdriver.io) and [wdio-obsidian-service](https://github.com/jesse-r-s-hines/wdio-obsidian-service) download Obsidian from its own releases, install the build into a copy of `test/e2e/vault`, and drive it. Obsidian is never committed or put in the image: the versions downloaded, and Bun's packages, stay in the Docker volume `neon-teamspace-obsidian-e2e-cache` between runs. Once they are there, a run takes about three minutes; `make e2e-clean` removes the image and the volume. Nothing runs on the host but Docker, so it works the same on Linux and macOS, arm64 or amd64.
+
+- The specs, in `test/e2e/specs`, each start from their own people and workspace, made over the REST API by `test/e2e/support/neon.ts`. The plugin signs in with a pasted API token, and reaches Neon through a proxy, `test/e2e/support/proxy.ts`, which can hold answers back or never give them.
+- They run on the Obsidian of `minAppVersion` and on the newest, and `mobile.e2e.ts` on Obsidian's mobile emulation. `OBSIDIAN_VERSIONS` and `OBSIDIAN_MOBILE_VERSIONS` choose others, as `app/installer` pairs (an empty `OBSIDIAN_MOBILE_VERSIONS` skips the mobile run), `E2E_SPEC` runs one spec file alone, and `E2E_INSTANCES` sets how many Obsidians run at once, 3 by default.
+- The test vault keeps Obsidian's settings in the main window and deleted files in its own `.trash` folder: a container has neither a second window WebdriverIO follows nor a system trash.
+- Screenshots of the panel, the first sync's question and the settings go to `E2E_SCREENS`, `test/e2e/screens` by default.
+- A test whose name starts with `bug:` shows a defect the plugin still has, and fails until it is fixed.
 
 ## Releases
 
