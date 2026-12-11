@@ -11,7 +11,7 @@ Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-te
 3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` and choose **Add plugin**. BRAT installs the newest release, betas included.
 4. Turn on **Neon Teamspace** under **Settings → Community plugins**.
 
-**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in, and BRAT can do it as Obsidian starts if you turn that on in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
+**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
 
 ## Set up
 
@@ -64,6 +64,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 - A phone leaves out attachments over 50 MB, both ways, and downloads none whose size Neon does not tell. A desktop leaves out those over 1 GB.
 - When Neon renames a workspace or a teamspace, its whole folder is renamed, with any files of yours in it.
 - A note taken back to exactly the text it had before one of the last ten changes pulled into it looks like an old copy coming back, from a backup or an editor left open, and so does a note whose file is older than the sync's last write of it, as a backup that keeps files' times puts back. The sync keeps it in the conflicts folder instead of sending it; **Send my version** on the conflict in the panel sends it after all.
+- When Neon makes a new note's page but its answer never arrives, and someone changes that page before your next sync takes it in, the note can end up as a second page beside the first. Nothing is lost, and you can trash the one you don't want.
 
 ## Network use and your data
 
