@@ -127,6 +127,8 @@ export function incomingWord(kind: IncomingKind): string {
 /** A line under a change here that needs one: what the sync will do with it. */
 export function localDetail(change: LocalChange): string | null {
   if (change.kinds.includes("deleted")) {
+    if (change.asks === true)
+      return "Deleted with many others, or with sub-pages. The sync asks before it trashes anything in Neon.";
     return change.pending === true
       ? "Deleted moments ago. Undo within 10 seconds to keep the page; after that, the next sync trashes it."
       : "The next sync trashes its page in Neon.";
@@ -182,6 +184,8 @@ export function askText(item: AskItem): string {
       return "The note is gone, without a delete Obsidian saw. Trash the page in Neon, bring the note back, or stop syncing it?";
     case "deleted-parent":
       return "You deleted the note, and its page has sub-pages, which trashing it would trash too.";
+    case "deleted":
+      return "You deleted this note with more than three others at once, as a folder's. Trash its page in Neon, for everyone, bring the note back, or stop syncing it?";
     case "moved-out":
       return "You moved the note out of Neon's folder, so it no longer syncs. Trash the page in Neon too?";
     case "unmatched":
@@ -203,6 +207,12 @@ export function askChoices(item: AskItem): Array<{ choice: AskChoice; label: str
         { choice: "restore", label: "Restore the note" },
         { choice: "unlink", label: "Stop syncing" },
         { choice: "trash", label: "Trash with sub-pages" },
+      ];
+    case "deleted":
+      return [
+        { choice: "restore", label: "Restore the note" },
+        { choice: "unlink", label: "Stop syncing" },
+        { choice: "trash", label: "Trash in Neon" },
       ];
     case "moved-out":
       return [

@@ -62,7 +62,15 @@ export type LocalEvent =
    * A synced note deleted; `confirmed` once its grace passed with no undo or recreate. Its page
    * is named, so another note renamed onto its path later is not taken for it.
    */
-  | { kind: "delete"; path: string; pageId?: string; at: number; confirmed: boolean };
+  | {
+      kind: "delete";
+      path: string;
+      pageId?: string;
+      at: number;
+      confirmed: boolean;
+      /** One of more than three deletes within a minute, as of a folder: it asks first. */
+      many?: boolean;
+    };
 
 /**
  * A request that makes something, written down before it is sent, with the key that makes it
@@ -100,6 +108,8 @@ export type AskItem =
   | { kind: "missing"; pageId: string; path: string; title: string }
   /** Its note was deleted, and the page has sub-pages, which trashing it would trash too. */
   | { kind: "deleted-parent"; pageId: string; path: string; title: string }
+  /** Its note was deleted with more than three others at once, as a folder is: trash them all? */
+  | { kind: "deleted"; pageId: string; path: string; title: string }
   /** Its note was moved out of the root folder, which stops syncing it: trash the page too? */
   | { kind: "moved-out"; pageId: string; path: string; title: string }
   /**

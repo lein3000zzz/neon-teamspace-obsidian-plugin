@@ -51,6 +51,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 
 - A note you delete trashes its page at the next sync, once 10 seconds pass without an undo.
 - A page with sub-pages, a note missing without a delete Obsidian saw, and a note moved out of Neon's folder wait for your answer in the panel: trash the page, bring the note back, or stop syncing it.
+- Deleting a folder, or more than three notes within a minute, trashes nothing on its own either: the panel asks about each.
 - A page trashed in Neon sends its note to the trash. If you changed the note, your version goes to the conflicts folder first.
 - Attachments you delete stay in Neon.
 

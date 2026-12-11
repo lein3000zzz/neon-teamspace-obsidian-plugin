@@ -25,7 +25,7 @@ import {
   type SyncProgress,
   type SyncResult,
 } from "./result";
-import { Run } from "./run";
+import { MASS_DELETE, Run } from "./run";
 import {
   emptyState,
   keepConflicts,
@@ -102,6 +102,9 @@ export interface EngineOptions {
 /** The ten seconds a live delete waits. */
 export const DELETE_GRACE = 10_000;
 
+/** The minute in which more than `MASS_DELETE` deletes ask first. */
+const MASS_WINDOW = 60_000;
+
 const NEWER_DIALECT =
   "The server writes a newer kind of markdown than this version of the plugin reads. Update the plugin to sync.";
 
@@ -121,6 +124,8 @@ export class SyncEngine {
   private running: Promise<SyncResult> | null = null;
   private saving: Promise<void> = Promise.resolve();
   private readonly timers = new Map<string, number>();
+  /** When the deletes of the last minute were made, to tell many at once. */
+  private recentDeletes: number[] = [];
   private readonly now: () => number;
   private readonly newRef: () => string;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -467,16 +472,18 @@ export class SyncEngine {
     if (this.own.isDelete(path)) return;
     void this.record(() => {
       const state = this.state!;
+      const now = this.now();
       for (const [pageId, current] of this.currentPaths()) {
         if (!within(current, path)) continue;
-        state.events.push({
-          kind: "delete",
-          path: current,
-          pageId,
-          at: this.now(),
-          confirmed: false,
-        });
+        state.events.push({ kind: "delete", path: current, pageId, at: now, confirmed: false });
+        this.recentDeletes.push(now);
         this.armDelete(pageId);
+      }
+      // More than three within a minute, as a folder's: the sync asks about each first.
+      this.recentDeletes = this.recentDeletes.filter((at) => now - at < MASS_WINDOW);
+      if (this.recentDeletes.length > MASS_DELETE) {
+        for (const event of state.events)
+          if (event.kind === "delete" && now - event.at < MASS_WINDOW) event.many = true;
       }
     });
   }

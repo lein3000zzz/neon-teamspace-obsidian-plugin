@@ -148,6 +148,9 @@ const ATTEMPTS = 5;
 /** A create written down this long ago may have outlived its key, which Neon keeps a day. */
 const KEY_LIFETIME = 20 * 60 * 60 * 1000;
 
+/** More deletes than this in one sync, or within a minute, ask before any is trashed. */
+export const MASS_DELETE = 3;
+
 async function pool<T>(
   items: readonly T[],
   size: number,
@@ -604,6 +607,18 @@ export class Run {
       if (confirmed.has(record.id)) this.toTrash.add(record.id);
       else if (waiting.has(record.id)) continue;
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
+    }
+    // Many notes deleted at once, as a folder is, trash nothing without asking.
+    const many = events.some(
+      (event) =>
+        event.kind === "delete" && event.many === true && confirmed.has(deleteOf(event) ?? ""),
+    );
+    if (this.toTrash.size > MASS_DELETE || many) {
+      for (const id of this.toTrash) {
+        const record = index.page(id)!;
+        this.ask({ kind: "deleted", pageId: id, path: record.path, title: record.title });
+      }
+      this.toTrash.clear();
     }
     for (const path of unindexed) this.unknown.add(path);
     // A note left unmatched that is gone, or synced now, is settled.
@@ -2158,13 +2173,18 @@ export class Run {
   /** Trashes the pages of notes deleted here, once their grace passed; a parent asks first. */
   private async trashPages(workspace: WorkspaceRecord): Promise<void> {
     const { api, index } = this.ctx;
+    // Which pages have sub-pages is decided before any is trashed, which would hide them.
+    const parents = new Set(
+      [...this.toTrash].filter((id) =>
+        Object.values(workspace.pages).some(
+          (page) => page.parent === `page:${id}` && !page.trashed,
+        ),
+      ),
+    );
     for (const id of [...this.toTrash]) {
       const record = index.page(id);
       if (record === null || record.workspaceId !== workspace.id) continue;
-      const children = Object.values(workspace.pages).some(
-        (page) => page.parent === `page:${id}` && !page.trashed,
-      );
-      if (children) {
+      if (parents.has(id)) {
         this.ask({ kind: "deleted-parent", pageId: id, path: record.path, title: record.title });
         continue;
       }
@@ -2222,8 +2242,11 @@ export class Run {
         ...(placed ? { from: record.syncedPath } : {}),
       });
     }
-    // Deletes a pull leaves for the next push: those in their grace, and those past it.
-    for (const event of state.events) {
+    // Deletes a pull leaves for the next push: those in their grace, and those past it. Many at
+    // once ask first.
+    const deletes = state.events.filter((event) => event.kind === "delete");
+    const many = deletes.length > MASS_DELETE;
+    for (const event of deletes) {
       if (event.kind !== "delete") continue;
       const pageId = event.pageId ?? index.pageAt(event.path)?.id ?? null;
       if (pageId !== null && this.toTrash.has(pageId)) continue;
@@ -2232,14 +2255,18 @@ export class Run {
         pageId,
         kinds: ["deleted"],
         ...(event.confirmed ? {} : { pending: true }),
+        ...(many || event.many === true ? { asks: true } : {}),
       });
     }
     for (const item of state.ask) {
       if (asked.has(item.pageId) || item.kind === "unmatched") continue;
+      const kind: LocalKind =
+        item.kind === "moved-out" ? "moved-out" : item.kind === "missing" ? "missing" : "deleted";
       changes.push({
         path: item.path,
         pageId: item.pageId,
-        kinds: [item.kind === "moved-out" ? "moved-out" : "missing"],
+        kinds: [kind],
+        ...(kind === "deleted" ? { asks: true } : {}),
       });
     }
     for (const path of this.unknown)
