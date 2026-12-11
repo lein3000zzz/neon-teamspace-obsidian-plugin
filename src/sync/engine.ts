@@ -560,7 +560,7 @@ export class SyncEngine {
     const stamp = await sha256(text);
     this.index.putPage({
       ...record,
-      previousStamps: record.previousStamps.filter((entry) => entry !== stamp),
+      previousStamps: record.previousStamps.filter((entry) => !stamp.startsWith(entry)),
     });
     if (open !== null) open.apply(textChanges(current, text));
     else if (!(await vault.write(record.path, text, current)))
@@ -1044,6 +1044,7 @@ export class SyncEngine {
           revision: page.revision,
           contentSeq: null,
           stamp: await sha256(note),
+          syncedAt: this.now(),
           syncedPath: record.path,
         });
         state.events = state.events.filter(

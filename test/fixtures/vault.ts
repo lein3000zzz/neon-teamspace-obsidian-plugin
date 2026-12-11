@@ -106,10 +106,20 @@ export class MemoryVault implements VaultAdapter {
   /** When each file last changed, by a counter: a change gives it a new one. */
   private readonly changed = new Map<string, number>();
   private clock = 0;
+  /** The time now, which a file changed takes as its time, never the same as another's. */
+  now: () => number = () => 0;
 
   private touch(path: string): void {
-    this.clock += 1;
+    this.clock = Math.max(this.clock + 1, this.now());
     this.changed.set(path, this.clock);
+  }
+
+  /** A file put back from a backup, which keeps the time it had then. */
+  restore(path: string, text: string, mtime: number): void {
+    this.parents(path);
+    this.files.set(path, text);
+    this.known.set(path, text);
+    this.changed.set(path, mtime);
   }
 
   stat(path: string): Promise<{ size: number; mtime: number } | null> {

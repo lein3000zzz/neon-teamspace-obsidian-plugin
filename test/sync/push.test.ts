@@ -150,6 +150,56 @@ describe("pushing an edited note", () => {
     expect(result.conflicts).toEqual([expect.objectContaining({ reason: "stale" })]);
   });
 
+  for (const pulls of [4, 6]) {
+    it(`never sends a backup of the note from before ${pulls} changes pulled since`, async () => {
+      const { h, id } = await synced("Version 1");
+      for (let n = 2; n <= pulls + 1; n += 1) {
+        h.neon.edit(id, `Version ${n}`);
+        await h.engine.sync();
+      }
+      await h.vault.write(NOTES, "Version 1\n");
+
+      const result = await h.engine.sync();
+
+      expect(h.neon.textOf(id)).toBe(`Version ${pulls + 1}`);
+      expect(result.conflicts).toEqual([expect.objectContaining({ reason: "stale" })]);
+    });
+  }
+
+  it("never sends a note restored from a backup with its own older time, however old", async () => {
+    const { h, id } = await synced("Version 1\n\nA second paragraph");
+    const backup = h.vault.text(NOTES)!;
+    const backedUp = h.timers.now;
+    for (let n = 2; n <= 20; n += 1) {
+      h.timers.now += 60 * 60 * 1000;
+      h.neon.edit(id, `Version ${n}\n\nA second paragraph`);
+      await h.engine.sync();
+    }
+    h.timers.now += 60 * 60 * 1000;
+    // Time Machine, or a copy that keeps its time, puts back the file of 20 hours ago.
+    h.vault.restore(NOTES, backup, backedUp);
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.textOf(id)).toBe("Version 20\n\nA second paragraph");
+    expect(result.conflicts).toEqual([expect.objectContaining({ reason: "stale" })]);
+    expect(h.vault.text(NOTES)).toBe("Version 20\n\nA second paragraph\n");
+  });
+
+  it("sends an edit made after the sync wrote the note, however long a pull left it", async () => {
+    const { h, id } = await synced("Version one");
+    h.timers.now += 60 * 60 * 1000;
+    await h.vault.write(NOTES, "Version one, edited\n");
+    h.neon.edit(id, "Version one\n\nA teammate's line");
+    await h.engine.sync("pull");
+    h.timers.now += 60 * 60 * 1000;
+
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.textOf(id)).toBe("Version one, edited\n\nA teammate's line");
+  });
+
   it("sends the older text after all once the person says they meant it", async () => {
     const { h, id } = await synced("Version one");
     h.neon.edit(id, "Version two");

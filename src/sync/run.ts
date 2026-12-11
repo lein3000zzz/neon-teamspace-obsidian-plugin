@@ -166,6 +166,13 @@ const KEY_LIFETIME = 20 * 60 * 60 * 1000;
 /** How many pairs of a missing note and a new one a sync weighs for one edited and moved. */
 const ALIKE_PAIRS = 2_000;
 
+/** How many older texts of a note are known again, and by how many hex digits of each. */
+const OLDER_TEXTS = 10;
+const OLDER_DIGITS = 16;
+
+/** How much older than the sync's last write of it a note's file may seem, clocks being clocks. */
+const TIME_SLACK = 2_000;
+
 /** More deletes than this in one sync, or within a minute, ask before any is trashed. */
 export const MASS_DELETE = 3;
 
@@ -949,11 +956,18 @@ export class Run {
     if (stamp === record.stamp) return { kind: "clean", text };
     const base = await this.ctx.bases.get(record.id, record.revision);
     if (base === null) return { kind: "no-base", text };
-    if (record.previousStamps.includes(stamp)) return { kind: "stale", text };
+    if (record.previousStamps.some((entry) => stamp.startsWith(entry)))
+      return { kind: "stale", text };
+    // A file older than the sync's last write of it, changed: a backup put back with its time.
+    if (record.syncedAt !== undefined && this.ctx.vault.openNote(record.path) === null) {
+      const stat = await this.ctx.vault.stat(record.path);
+      if (stat !== null && stat.mtime < record.syncedAt - TIME_SLACK)
+        return { kind: "stale", text };
+    }
     const pushed = pushNote(this.codec, text, base, record.path, record.id);
     if (sameAsBase(pushed, base)) {
       // A change Neon does not see, as to front matter or comments: the note is clean as it is.
-      this.ctx.index.putPage({ ...record, stamp });
+      this.ctx.index.putPage({ ...record, stamp, syncedAt: this.ctx.now() });
       return { kind: "clean", text };
     }
     // A sync cut short after it wrote the note, before it saved the index: the note is as a
@@ -963,7 +977,13 @@ export class Run {
       const newer = await this.ctx.bases.get(record.id, revision);
       if (newer === null) continue;
       if (!sameAsBase(pushNote(this.codec, text, newer, record.path, record.id), newer)) continue;
-      this.ctx.index.putPage({ ...record, revision, contentSeq: null, stamp });
+      this.ctx.index.putPage({
+        ...record,
+        revision,
+        contentSeq: null,
+        stamp,
+        syncedAt: this.ctx.now(),
+      });
       this.prune(record.id, revision);
       return { kind: "clean", text };
     }
@@ -1470,6 +1490,7 @@ export class Run {
       stamp,
       previousStamps: [],
       formerPaths: [],
+      syncedAt: this.ctx.now(),
     };
   }
 
@@ -1694,6 +1715,7 @@ export class Run {
       contentSeq: remote.contentSeq,
       access: remote.access,
       stamp,
+      syncedAt: this.ctx.now(),
       // The text before Neon's change: should it come back, it would undo that change.
       previousStamps:
         text === note.text ? record.previousStamps : await this.older(record, note.text, stamp),
@@ -1703,12 +1725,12 @@ export class Run {
       this.result.pulled.push({ pageId: record.id, path: record.path, kind: "updated" });
   }
 
-  /** The record's older texts, with `text` added as the newest, a few of them. */
+  /** The record's older texts, with `text` added as the newest, the last ten of them. */
   private async older(record: PageRecord, text: string, current: string): Promise<string[]> {
-    const before = await sha256(text);
-    return [before, ...record.previousStamps.filter((entry) => entry !== before)]
-      .filter((entry) => entry !== current)
-      .slice(0, 3);
+    const before = (await sha256(text)).slice(0, OLDER_DIGITS);
+    return [before, ...record.previousStamps.filter((entry) => !entry.startsWith(before))]
+      .filter((entry) => !current.startsWith(entry))
+      .slice(0, OLDER_TEXTS);
   }
 
   /** Writes a clean note again from its base, for links whose targets moved. */
@@ -1718,7 +1740,7 @@ export class Run {
     const note = pullNote(this.codec, base, text, record.path, record.id);
     if (note === text || !(await this.writeNote(record.path, note, text))) return;
     const stamp = await sha256(note);
-    this.ctx.index.putPage({ ...record, stamp });
+    this.ctx.index.putPage({ ...record, stamp, syncedAt: this.ctx.now() });
     this.notes.set(record.id, { kind: "clean", text: note });
   }
 
@@ -2003,7 +2025,7 @@ export class Run {
       const note = pullNote(this.codec, page.markdown, text, path, remote.id);
       if (note === text || (await this.writeNote(path, note, text))) {
         await bases.put(remote.id, page.revision, page.markdown);
-        index.putPage({ ...record, stamp: await sha256(note) });
+        index.putPage({ ...record, stamp: await sha256(note), syncedAt: this.ctx.now() });
         this.notes.set(remote.id, { kind: "clean", text: note });
         await this.save();
         return;
@@ -2013,8 +2035,10 @@ export class Run {
     // page as the create made it. With no such base, the merge keeps the note as a conflict. Its
     // stamp is Neon's version's, so that a sync that leaves it is followed by one that sends it.
     if (asMade) await bases.put(remote.id, page.revision, page.markdown);
+    // The note was not written: its time tells nothing.
+    const { syncedAt: _, ...unwritten } = record;
     index.putPage({
-      ...record,
+      ...unwritten,
       stamp: await sha256(pullNote(this.codec, page.markdown, text, path, remote.id)),
     });
     this.notes.set(remote.id, { kind: "dirty", text });
@@ -2344,7 +2368,7 @@ export class Run {
     }
     const pushed = pushNote(this.codec, text, base, record.path, record.id);
     if (sameAsBase(pushed, base)) {
-      index.putPage({ ...record, stamp: await sha256(text) });
+      index.putPage({ ...record, stamp: await sha256(text), syncedAt: this.ctx.now() });
       return;
     }
     const ref = this.ctx.newRef();
@@ -2393,7 +2417,7 @@ export class Run {
     await bases.put(record.id, revision, markdown);
     if (revision === record.revision) {
       // Neon's page is as it was: the note differs in its writing alone, which stays.
-      index.putPage({ ...record, stamp: await sha256(text) });
+      index.putPage({ ...record, stamp: await sha256(text), syncedAt: this.ctx.now() });
       this.notes.set(record.id, { kind: "clean", text });
       return;
     }
@@ -2421,6 +2445,7 @@ export class Run {
       // The page's content changed, to a number Neon's answer does not give: the next listing's.
       contentSeq: null,
       stamp,
+      syncedAt: this.ctx.now(),
       // Only a merge that brought Neon's changes in makes the text sent an older copy: going
       // back on the person's own change is theirs to do.
       previousStamps: note === text ? record.previousStamps : await this.older(record, text, stamp),
@@ -2471,7 +2496,13 @@ export class Run {
     await bases.put(record.id, page.revision, page.markdown);
     this.prune(record.id, page.revision);
     const stamp = await sha256(note);
-    index.putPage({ ...record, revision: page.revision, stamp, contentSeq: null });
+    index.putPage({
+      ...record,
+      revision: page.revision,
+      stamp,
+      contentSeq: null,
+      syncedAt: this.ctx.now(),
+    });
     this.notes.set(record.id, { kind: "clean", text: note });
   }
 

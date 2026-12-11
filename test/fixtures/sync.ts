@@ -77,6 +77,7 @@ export function harness(
   const bases = new MemoryBases();
   const files = new MemoryStateFiles();
   const timers = new ManualTimers();
+  vault.now = () => timers.now;
   const settings: SyncSettings = {
     server: "https://neon.example.com",
     root: "Neon",
