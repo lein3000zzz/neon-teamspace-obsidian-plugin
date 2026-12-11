@@ -1853,10 +1853,10 @@ export class Run {
         entry.kind === "create" && entry.workspaceId === workspace.id,
     );
     for (const request of requests) {
-      if (!this.inScope(request.path)) continue;
+      // Followed first, wherever this sync syncs: a note moved into it is still the request's.
       if (!this.unknown.has(request.path) && !(await vault.exists(request.path)))
         await this.findMoved(request);
-      if (!this.unknown.has(request.path)) continue;
+      if (!this.inScope(request.path) || !this.unknown.has(request.path)) continue;
       let remote: RemotePage | null;
       try {
         if (this.ctx.now() - request.at > KEY_LIFETIME) {

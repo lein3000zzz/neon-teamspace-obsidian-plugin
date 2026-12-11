@@ -167,6 +167,22 @@ describe("a create whose answer was lost", () => {
   });
 });
 
+describe("a create whose page Neon moved before its answer came", () => {
+  it("is followed into a sync of one note alone, under the name the note has now", async () => {
+    const h = await lostCreate();
+    // Renamed while Obsidian was closed.
+    await h.vault.rename(`${GENERAL}/New.md`, `${GENERAL}/Renamed.md`);
+    for (let i = 0; i < 5; i += 1) h.neon.fault("createPage", { kind: "lose" });
+
+    await h.engine.sync("sync", [`${GENERAL}/Renamed.md`]);
+    await h.engine.sync();
+    await h.engine.sync();
+
+    expect(h.neon.pages.size).toBe(2);
+    expect(titled(h, "Renamed")).toHaveLength(1);
+  });
+});
+
 describe("a create answered with a server error after Neon made the page", () => {
   for (const status of [500, 504] as const) {
     it(`is sent again with its key, and makes one page of the note edited since: ${status}`, async () => {
