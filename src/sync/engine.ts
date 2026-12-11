@@ -173,6 +173,12 @@ function eventsMark(events: readonly LocalEvent[]): string {
   return `${events.length} ${confirmed} ${many} ${last?.at ?? 0} ${tail}`;
 }
 
+/** Where each synced note is now: its path by page id, and its page by path. */
+interface CurrentPaths {
+  byId: Map<string, string>;
+  byPath: Map<string, string>;
+}
+
 /** The minute in which more than `MASS_DELETE` deletes ask first. */
 const MASS_WINDOW = 60_000;
 
@@ -197,6 +203,8 @@ export class SyncEngine {
   private readonly timers = new Map<string, number>();
   /** What the last look at the vault found of each note, to read again only what changed. */
   private readonly looks = new Map<string, LookEntry>();
+  /** Where each synced note is now, kept up as events come; null to work it out again. */
+  private paths: CurrentPaths | null = null;
   /** The save armed for the events written down, which a burst of them shares. */
   private eventSave: number | null = null;
   /** Whether the plugin unloaded: nothing runs or is written from then on. */
@@ -227,6 +235,7 @@ export class SyncEngine {
     const settings = this.options.settings();
     this.state = saved ?? emptyState(settings.server, "", settings.root);
     this.index = new MemoryIndex(this.state.index);
+    this.paths = null;
   }
 
   /** Whether a sync runs now. */
@@ -293,8 +302,11 @@ export class SyncEngine {
    */
   sync(mode: SyncMode = "sync", scope: readonly string[] | null = null): Promise<SyncResult> {
     if (this.running !== null) return this.running;
+    // A sync moves notes and takes the events in: where each note is, is worked out again.
+    this.paths = null;
     const running = this.runSync(mode, scope).finally(() => {
       this.running = null;
+      this.paths = null;
       this.own.endRun();
     });
     this.running = running;
@@ -581,23 +593,57 @@ export class SyncEngine {
     if (state?.detached.some((entry) => within(entry.path, path))) return true;
     if (state?.events.some((event) => event.kind === "rename" && within(event.to, path)))
       return true;
-    return this.index.files().some((file) => within(file.path, path));
+    return this.index.hasFileWithin(path);
   }
 
   /**
-   * Where each synced note is now, by page id: the index's paths, with the renames and deletes
-   * written down since the last sync applied in order. A deleted note has none.
+   * Where each synced note is now, by page id and by path: the index's paths, with the renames
+   * and deletes written down since the last sync applied in order. A deleted note has none.
+   * Worked out once, then kept up event by event: a folder moved tells of each of its files,
+   * and each event must cost little.
    */
-  private currentPaths(): Map<string, string> {
-    const paths = new Map(this.index.pages().map((record) => [record.id, record.path]));
+  private currentPaths(): CurrentPaths {
+    if (this.paths !== null) return this.paths;
+    const paths: CurrentPaths = { byId: new Map(), byPath: new Map() };
+    for (const record of this.index.pages()) paths.byId.set(record.id, record.path);
     for (const event of this.state!.events) {
       if (event.kind === "rename") {
-        for (const [id, path] of paths)
+        for (const [id, path] of paths.byId)
           if (within(path, event.from))
-            paths.set(id, `${event.to}${path.slice(event.from.length)}`);
-      } else if (event.pageId !== undefined) paths.delete(event.pageId);
+            paths.byId.set(id, `${event.to}${path.slice(event.from.length)}`);
+      } else if (event.pageId !== undefined) paths.byId.delete(event.pageId);
     }
+    for (const [id, path] of paths.byId) paths.byPath.set(path, id);
+    this.paths = paths;
     return paths;
+  }
+
+  /** The synced notes a rename moves, followed in the paths kept. */
+  private followRename(from: string, to: string): boolean {
+    const paths = this.currentPaths();
+    const moves: Array<[string, string, string]> = [];
+    const exact = paths.byPath.get(from);
+    if (exact !== undefined) moves.push([exact, from, to]);
+    else {
+      const prefix = `${from}/`;
+      for (const [id, path] of paths.byId)
+        if (path.startsWith(prefix)) moves.push([id, path, `${to}${path.slice(from.length)}`]);
+    }
+    for (const [, path] of moves) paths.byPath.delete(path);
+    for (const [id, , moved] of moves) {
+      paths.byId.set(id, moved);
+      paths.byPath.set(moved, id);
+    }
+    return moves.length > 0;
+  }
+
+  /** A synced note deleted, gone from the paths kept. */
+  private forgetPath(pageId: string): void {
+    const paths = this.currentPaths();
+    const path = paths.byId.get(pageId);
+    if (path === undefined) return;
+    paths.byId.delete(pageId);
+    if (paths.byPath.get(path) === pageId) paths.byPath.delete(path);
   }
 
   /** The vault renamed or moved a file or folder. */
@@ -608,7 +654,7 @@ export class SyncEngine {
       const state = this.state!;
       // A synced note renamed onto a deleted note's path is that note's page, not the deleted
       // one's, whose delete stands.
-      const synced = [...this.currentPaths().values()].some((path) => within(path, from));
+      const synced = this.followRename(from, to);
       state.events.push({ kind: "rename", from, to, at: this.now() });
       if (synced) return;
       // The deleted note itself put back where it was deleted from is no delete.
@@ -635,9 +681,15 @@ export class SyncEngine {
     void this.record(() => {
       const state = this.state!;
       const now = this.now();
-      for (const [pageId, current] of this.currentPaths()) {
-        if (!within(current, path)) continue;
+      const paths = this.currentPaths();
+      const exact = paths.byPath.get(path);
+      const deleted =
+        exact !== undefined
+          ? [[exact, path] as const]
+          : [...paths.byId].filter(([, current]) => within(current, path));
+      for (const [pageId, current] of deleted) {
         state.events.push({ kind: "delete", path: current, pageId, at: now, confirmed: false });
+        this.forgetPath(pageId);
         this.recentDeletes.push(now);
         this.armDelete(pageId);
       }
@@ -675,6 +727,7 @@ export class SyncEngine {
       const event = matches[0]! as Extract<LocalEvent, { kind: "delete" }>;
       this.cancelDelete((other) => other === event);
       this.state!.events.push({ kind: "rename", from: event.path, to: path, at: this.now() });
+      this.paths = null;
     });
   }
 
@@ -731,6 +784,7 @@ export class SyncEngine {
     );
     if (cancelled.length === 0) return false;
     state.events = state.events.filter((event) => !cancelled.includes(event as never));
+    this.paths = null;
     for (const event of cancelled) {
       const key = event.pageId ?? event.path;
       const timer = this.timers.get(key);
@@ -870,6 +924,7 @@ export class SyncEngine {
       state.detached = state.detached.filter((entry) => entry.record.id !== item.pageId);
       prune = null;
     }
+    this.paths = null;
     drop();
     await this.save();
     if (prune !== undefined) await this.options.bases.prune(item.pageId, prune);

@@ -185,6 +185,15 @@ export class MemoryIndex implements IndexStore {
     return [...this.byUrl.values()].map((record) => ({ ...record }));
   }
 
+  /** Whether an attachment is at a path, or in a folder there, without copying the records. */
+  hasFileWithin(folder: string): boolean {
+    if (folder === "") return this.byUrl.size > 0;
+    const prefix = `${folder}/`;
+    for (const [path, urls] of this.filePaths)
+      if (urls.size > 0 && (path === folder || path.startsWith(prefix))) return true;
+    return false;
+  }
+
   putFile(record: FileRecord): void {
     const previous = this.byUrl.get(record.url);
     if (previous) this.filePaths.get(previous.path)?.delete(record.url);
