@@ -291,7 +291,15 @@ describe("NeonClient", () => {
     expect(await api.pageMarkdown("other").catch((error: unknown) => error)).toMatchObject({
       status: 500,
       code: "http_500",
+      transient: false,
     });
+  });
+
+  it("takes a gateway that gave up waiting for Neon as an answer that may come later", () => {
+    for (const status of [504, 520, 522, 524])
+      expect(new NeonApiError(status, `http_${status}`, "Gave up.").transient).toBe(true);
+    for (const status of [500, 501, 505])
+      expect(new NeonApiError(status, `http_${status}`, "Failed.").transient).toBe(false);
   });
 
   it("refreshes once after a 401 and sends the request again", async () => {

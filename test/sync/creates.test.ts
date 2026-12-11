@@ -11,12 +11,25 @@ import { harness, settle, type Harness } from "../fixtures/sync";
 const GENERAL = "Neon/Acme/General";
 
 /** A synced workspace with a new note whose create Neon makes and whose answer is lost. */
-async function lostCreate(): Promise<Harness> {
+async function lostCreate(fault: "lose" | 500 | 504 = "lose"): Promise<Harness> {
   const h = harness();
   h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
   await h.engine.sync();
   await h.vault.write(`${GENERAL}/New.md`, "Fresh\n");
-  for (let i = 0; i < 5; i += 1) h.neon.fault("createPage", { kind: "lose" });
+  if (fault === "lose") {
+    for (let i = 0; i < 5; i += 1) h.neon.fault("createPage", { kind: "lose" });
+  } else {
+    // Neon makes the page, then fails, or a proxy gives up waiting: a 504 each time it is
+    // sent in this sync, a 500 once.
+    const create = h.neon.createPage.bind(h.neon);
+    let failures = fault === 504 ? 5 : 1;
+    h.neon.createPage = async (...args) => {
+      const made = await create(...args);
+      if (failures === 0) return made;
+      failures -= 1;
+      throw new NeonApiError(fault, `http_${fault}`, `Neon answered ${fault}.`);
+    };
+  }
   const result = await h.engine.sync();
   expect(result.errors).toHaveLength(1);
   expect(h.neon.pages.size).toBe(2);
@@ -151,5 +164,89 @@ describe("a create whose answer was lost", () => {
     expect(h.neon.count("createPage")).toBe(5);
     expect(h.neon.pages.size).toBe(2);
     expect(h.neon.textOf(titled(h, "New")[0]!.id)).toBe("Fresh\n\nAdded later");
+  });
+});
+
+describe("a create answered with a server error after Neon made the page", () => {
+  for (const status of [500, 504] as const) {
+    it(`is sent again with its key, and makes one page of the note edited since: ${status}`, async () => {
+      const h = await lostCreate(status);
+      await h.vault.write(`${GENERAL}/New.md`, "Fresh\n\nAdded later\n");
+
+      await h.engine.sync();
+      await h.engine.sync();
+
+      expect(h.neon.pages.size).toBe(2);
+      expect(h.neon.textOf(titled(h, "New")[0]!.id)).toBe("Fresh\n\nAdded later");
+      expect(h.vault.notes()).toEqual([`${GENERAL}/Existing.md`, `${GENERAL}/New.md`]);
+    });
+  }
+
+  it("forgets a create Neon refused for good, and makes the page anew", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.write(`${GENERAL}/New.md`, "Fresh\n");
+    h.neon.fault("createPage", {
+      kind: "error",
+      error: new NeonApiError(403, "forbidden", "Not here."),
+    });
+
+    expect((await h.engine.sync()).errors).toHaveLength(1);
+    await h.engine.sync();
+
+    expect(h.neon.calls.filter((call) => call.startsWith("createPage"))).toHaveLength(2);
+    expect(titled(h, "New")).toHaveLength(1);
+  });
+});
+
+describe("an upload answered 504 after Neon stored the file", () => {
+  it("is sent again with its key, and stores one file", async () => {
+    const h = harness();
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("photo.png", new TextEncoder().encode("png").buffer);
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\n![[photo.png]]\n");
+    const upload = h.neon.uploadFile.bind(h.neon);
+    let failures = 5;
+    h.neon.uploadFile = async (...args) => {
+      const stored = await upload(...args);
+      if (failures === 0) return stored;
+      failures -= 1;
+      throw new NeonApiError(524, "http_524", "Neon answered 524.");
+    };
+
+    const first = await h.engine.sync();
+    expect(first.errors).toHaveLength(1);
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    const files = [...h.neon.files.entries()].filter(([, file]) => file.pageId === id);
+    expect(files).toHaveLength(1);
+    expect(h.neon.textOf(id)).toContain(files[0]![0]);
+    expect((await h.engine.sync()).pushed).toEqual([]);
+  });
+
+  it("of a new note's image is sent again at the next sync, which links it", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    await h.vault.writeBinary("photo.png", new TextEncoder().encode("png").buffer);
+    await h.vault.write(`${GENERAL}/Trip.md`, "Our trip\n\n![[photo.png]]\n");
+    for (let i = 0; i < 5; i += 1)
+      h.neon.fault("uploadFile", {
+        kind: "error",
+        error: new NeonApiError(504, "http_504", "Neon answered 504."),
+      });
+
+    const first = await h.engine.sync();
+    expect(first.errors).toHaveLength(1);
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    const trip = titled(h, "Trip")[0]!;
+    const files = [...h.neon.files.entries()].filter(([, file]) => file.pageId === trip.id);
+    expect(files).toHaveLength(1);
+    expect(h.neon.textOf(trip.id)).toBe(`Our trip\n\n![photo.png](${files[0]![0]})`);
   });
 });

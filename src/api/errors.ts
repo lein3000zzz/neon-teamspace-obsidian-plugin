@@ -13,9 +13,20 @@ export class NeonApiError extends Error {
     this.name = "NeonApiError";
   }
 
-  /** Whether the same request may succeed later: rate limits and an unavailable server. */
+  /**
+   * Whether the same request may succeed later: no answer, a rate limit, an unavailable server,
+   * or a gateway or proxy in front of it that gave up waiting for it, as Cloudflare's 520 to 524.
+   */
   get transient(): boolean {
-    return this.status === 0 || this.status === 429 || this.status === 502 || this.status === 503;
+    const { status } = this;
+    return (
+      status === 0 ||
+      status === 429 ||
+      status === 502 ||
+      status === 503 ||
+      status === 504 ||
+      (status >= 520 && status <= 524)
+    );
   }
 }
 

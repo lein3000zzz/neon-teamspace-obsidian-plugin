@@ -607,7 +607,15 @@ export class Run {
       if (!present.has(record.path)) continue;
       const text = await this.readNote(record.path);
       if (text === null) continue;
-      this.notes.set(record.id, await this.classify(record, text));
+      const note = await this.classify(record, text);
+      // A file whose upload went without an answer is sent again, with its key, by a merge.
+      const uploading = state.inflight.some(
+        (entry) => entry.kind === "upload" && entry.pageId === record.id,
+      );
+      this.notes.set(
+        record.id,
+        note.kind === "clean" && uploading ? { ...note, kind: "dirty" } : note,
+      );
     }
   }
 
@@ -1475,13 +1483,7 @@ export class Run {
         }),
       );
     } catch (error) {
-      if (
-        error instanceof NeonApiError &&
-        !error.transient &&
-        error.code !== "client_ref_in_progress"
-      ) {
-        state.inflight = state.inflight.filter((entry) => entry !== request);
-      }
+      if (refused(error)) state.inflight = state.inflight.filter((entry) => entry !== request);
       throw error;
     }
   }
@@ -1752,7 +1754,15 @@ export class Run {
     }
     const missing = new Set<string>();
     pushNote(this.codec, text, base, record.path, record.id, missing);
-    if (missing.size > 0) await this.upload(record, missing);
+    // An upload not answered for a file the note no longer shows is not sent again.
+    this.ctx.state.inflight = this.ctx.state.inflight.filter(
+      (entry) => entry.kind !== "upload" || entry.pageId !== record.id || missing.has(entry.path),
+    );
+    if (missing.size > 0 && !(await this.upload(record, missing))) {
+      // The merge waits for the file, for the next sync, which sends its upload again.
+      this.result.waiting.push(record.path);
+      return;
+    }
     const pushed = pushNote(this.codec, text, base, record.path, record.id);
     if (sameAsBase(pushed, base)) {
       index.putPage({ ...record, stamp: await sha256(text) });
@@ -1886,9 +1896,13 @@ export class Run {
     this.notes.set(record.id, { kind: "clean", text: note });
   }
 
-  /** Uploads local files a note links to that its page has no copy of in Neon yet. */
-  private async upload(record: PageRecord, paths: ReadonlySet<string>): Promise<void> {
+  /**
+   * Uploads local files a note links to that its page has no copy of in Neon yet; false when
+   * one went without an answer, to be sent again with its key.
+   */
+  private async upload(record: PageRecord, paths: ReadonlySet<string>): Promise<boolean> {
     const { api, vault, state, index } = this.ctx;
+    let answered = true;
     for (const path of paths) {
       const bytes = await vault.readBinary(path);
       if (bytes === null) continue;
@@ -1934,7 +1948,10 @@ export class Run {
           entry = again;
           uploaded = await send(again);
         } else {
-          if (!error.transient) state.inflight = state.inflight.filter((item) => item !== entry);
+          // Refused for good: the next sync starts afresh. Anything else may have stored the
+          // file, so the request stays written down, to be sent again with its key.
+          if (refused(error)) state.inflight = state.inflight.filter((item) => item !== entry);
+          else answered = false;
           this.error(`Could not upload ${path}: ${error.message}`, {
             path,
             pageId: record.id,
@@ -1954,6 +1971,7 @@ export class Run {
       this.result.attachments.uploaded += 1;
       await this.save();
     }
+    return answered;
   }
 
   /** Trashes the pages of notes deleted here, once their grace passed; a parent asks first. */
