@@ -1611,6 +1611,11 @@ export class Run {
         continue;
       }
       const from = record.path;
+      // Notes the sync does not write from Neon, the person's own outside the root folder among
+      // them, whose links name this note: written again to name it where it goes.
+      const linkers = (vault.linkersOf?.(from) ?? []).filter(
+        (path) => index.pageAt(path) === null && path !== from,
+      );
       if (nameKey(from) === nameKey(target)) {
         // Only the case changes: through another name, for systems that ignore case.
         const between = joinPath(parentOf(target), `${stemOf(target)} (renaming).md`);
@@ -1621,6 +1626,16 @@ export class Run {
       } else {
         own.rename(from, target);
         await vault.rename(from, target);
+      }
+      for (const linker of linkers) {
+        try {
+          await vault.relink?.(linker, from, target);
+        } catch (error) {
+          if (error instanceof Error && error.name === "SyncStopped") throw error;
+          this.error(`Could not update the links in ${linker}: ${messageOf(error)}`, {
+            path: linker,
+          });
+        }
       }
       index.putPage({
         ...record,

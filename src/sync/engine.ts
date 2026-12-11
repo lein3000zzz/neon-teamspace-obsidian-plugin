@@ -165,6 +165,7 @@ const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
   "rename",
   "trash",
   "openNote",
+  "relink",
 ];
 
 /** How many deleted notes a note made is weighed against, to tell one edited and moved. */

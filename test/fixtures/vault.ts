@@ -1,3 +1,4 @@
+import { PathLinks, matchLink } from "../../src/sync/links";
 import { applyChanges } from "../../src/sync/text-diff";
 import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../../src/sync/vault";
 
@@ -228,5 +229,39 @@ export class MemoryVault implements VaultAdapter {
   /** The person deletes a note. */
   remove(path: string): void {
     this.files.delete(path);
+  }
+
+  /** The wikilinks of a note, as Obsidian reads them: their paths, without heading or alias. */
+  private static readonly WIKILINK = /(!?)\[\[([^\]|#]*)(#[^\]|]*)?(\|[^\]]*)?\]\]/g;
+
+  linkersOf(path: string): string[] {
+    const files = [...this.files.keys()];
+    return this.notes().filter((source) =>
+      [...(this.text(source) ?? "").matchAll(MemoryVault.WIKILINK)].some(
+        (match) => matchLink(match[2]!, files) === path,
+      ),
+    );
+  }
+
+  /** The links rewritten, as `source from to`. */
+  readonly relinked: string[] = [];
+
+  relink(source: string, from: string, to: string): Promise<void> {
+    this.relinked.push(`${source} ${from} ${to}`);
+    const text = this.text(source);
+    if (text === null) return Promise.resolve();
+    const files = [...this.files.keys()];
+    const links = new PathLinks(() => files);
+    this.files.set(
+      source,
+      text.replace(
+        MemoryVault.WIKILINK,
+        (whole, bang: string, link: string, sub?: string, alias?: string) =>
+          matchLink(link, files) === null && matchLink(link, [from]) !== null
+            ? `${bang}[[${links.linkText(to)}${sub ?? ""}${alias ?? ""}]]`
+            : whole,
+      ),
+    );
+    return Promise.resolve();
   }
 }

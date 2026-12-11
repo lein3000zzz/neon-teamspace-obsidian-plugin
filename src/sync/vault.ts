@@ -53,6 +53,16 @@ export interface VaultAdapter {
   trash(path: string): Promise<void>;
   /** The note at the path when an editor has it open, or null. */
   openNote(path: string): OpenNote | null;
+  /**
+   * The notes whose links name the file at a path now, as the vault resolves them; absent in
+   * a vault that keeps no links.
+   */
+  linkersOf?(path: string): string[];
+  /**
+   * Rewrites the links in the note `source` that named the file moved from `from`, and name
+   * nothing now, to name it at `to`, as the vault writes links.
+   */
+  relink?(source: string, from: string, to: string): Promise<void>;
 }
 
 /** Whether a folder is missing or holds nothing at all, as a root folder must at first connect. */

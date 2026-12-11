@@ -1,6 +1,6 @@
 import { MarkdownView, TFile, TFolder, normalizePath, type App } from "obsidian";
 
-import type { LinkResolver } from "../sync/links";
+import { matchLink, type LinkResolver } from "../sync/links";
 import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../sync/vault";
 
 /** The vault through Obsidian's Vault and FileManager APIs, and open notes through their editors. */
@@ -95,6 +95,48 @@ export class ObsidianVault implements VaultAdapter {
   async trash(path: string): Promise<void> {
     const found = this.app.vault.getAbstractFileByPath(normalizePath(path));
     if (found !== null) await this.app.fileManager.trashFile(found);
+  }
+
+  linkersOf(path: string): string[] {
+    const target = normalizePath(path);
+    return Object.entries(this.app.metadataCache.resolvedLinks)
+      .filter(([, targets]) => targets[target] !== undefined)
+      .map(([source]) => source);
+  }
+
+  async relink(source: string, from: string, to: string): Promise<void> {
+    const file = this.file(source);
+    const target = this.file(to);
+    if (file === null || target === null) return;
+    const cache = this.app.metadataCache;
+    const found = cache.getFileCache(file);
+    const edits: Array<{ from: number; to: number; original: string; text: string }> = [];
+    for (const ref of [...(found?.links ?? []), ...(found?.embeds ?? [])]) {
+      // Wikilinks alone, that named the note moved and name nothing now.
+      const wiki = /^(!?)\[\[[^\]]*?(\|[^\]]*)?\]\]$/.exec(ref.original);
+      if (wiki === null) continue;
+      const hash = ref.link.indexOf("#");
+      const linkpath = hash < 0 ? ref.link : ref.link.slice(0, hash);
+      const subpath = hash < 0 ? "" : ref.link.slice(hash);
+      if (cache.getFirstLinkpathDest(linkpath, source) !== null) continue;
+      if (matchLink(linkpath, [normalizePath(from)]) === null) continue;
+      const text = `${wiki[1]}[[${cache.fileToLinktext(target, source, true)}${subpath}${wiki[2] ?? ""}]]`;
+      edits.push({
+        from: ref.position.start.offset,
+        to: ref.position.end.offset,
+        original: ref.original,
+        text,
+      });
+    }
+    if (edits.length === 0) return;
+    await this.app.vault.process(file, (data) => {
+      let out = data;
+      for (const edit of edits.sort((a, b) => b.from - a.from)) {
+        if (out.slice(edit.from, edit.to) !== edit.original) continue;
+        out = `${out.slice(0, edit.from)}${edit.text}${out.slice(edit.to)}`;
+      }
+      return out;
+    });
   }
 
   openNote(path: string): OpenNote | null {

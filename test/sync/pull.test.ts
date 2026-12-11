@@ -185,6 +185,24 @@ describe("the first sync", () => {
     expect(h.neon.textOf(own!.id)).toBe("My private thoughts");
   });
 
+  it("keeps links from the person's own notes to a page Neon renamed or moved", async () => {
+    const h = harness();
+    const handbook = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Handbook", "h");
+    const team = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Team", "t");
+    await h.engine.sync();
+    await h.vault.write("Daily.md", "See [[Handbook#Hiring|the handbook]] and ![[Handbook]]\n");
+    await h.vault.write("Neon/Acme/General/Draft.md", "Mine, about [[Handbook]]\n");
+    h.neon.rename(handbook, "Handbook 2027");
+    h.neon.move(handbook, { parent_id: team });
+
+    await h.engine.sync();
+
+    expect(h.vault.text("Daily.md")).toBe(
+      "See [[Handbook 2027#Hiring|the handbook]] and ![[Handbook 2027]]\n",
+    );
+    expect(h.neon.textOf(h.neon.pageByTitle("Draft")!.id)).toContain("Handbook 2027");
+  });
+
   it("names a chosen workspace the connection no longer reaches", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");

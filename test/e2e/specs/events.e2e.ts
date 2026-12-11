@@ -21,6 +21,7 @@ import {
   recorded,
   sync,
   until,
+  write,
 } from "../support/obsidian";
 import { NeonProxy } from "../support/proxy";
 
@@ -238,5 +239,29 @@ describe("the vault's events, from a real Obsidian", function () {
         ),
       `The panel did not list a same-size outside edit: ${JSON.stringify(await panelRows("local"))}`,
     );
+  });
+
+  it("rewrites the person's own links to a page Neon renamed, outside Neon's folder", async function () {
+    await sync();
+    const palette = `${neon.paths.root}/Brand/Palette.md`;
+    await write("Daily.md", "Colours: [[Palette|the palette]]\n");
+    await until(
+      () =>
+        browser.executeObsidian(
+          ({ app }, palette) => app.metadataCache.resolvedLinks["Daily.md"]?.[palette] === 1,
+          palette,
+        ),
+      "Obsidian did not resolve the link.",
+    );
+    await neon.mate.call("PATCH", `/api/v1/pages/${neon.pages.palette}`, { title: "Colours" });
+
+    const outcome = await sync();
+
+    assert.deepEqual(outcome.errors, []);
+    assert.ok(
+      (await read(`${neon.paths.root}/Brand/Colours.md`)) !== null,
+      "The note was not renamed.",
+    );
+    assert.equal(await read("Daily.md"), "Colours: [[Colours|the palette]]\n");
   });
 });
