@@ -275,9 +275,15 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   let created = 0;
   // A rename made here gives way only to one Neon made too.
   const checkRenames = (result: SyncResult): void => {
+    // A page made by a create whose answer was lost is bound with the title it was made with:
+    // a rename Neon made before then is Neon's too.
+    const made = new Set(
+      result.pushed.filter((change) => change.kind === "created").map((change) => change.pageId),
+    );
     for (const conflict of result.conflicts) {
-      if (conflict.kind === "copy" && conflict.reason === "renamed-both")
-        expect(world.placed.has(conflict.pageId), `seed ${seed_}: ${conflict.path}`).toBe(true);
+      if (conflict.kind !== "copy" || conflict.reason !== "renamed-both") continue;
+      if (made.has(conflict.pageId)) continue;
+      expect(world.placed.has(conflict.pageId), `seed ${seed_}: ${conflict.path}`).toBe(true);
     }
   };
   // The person answers a question about a note they deleted or moved by keeping the page and
@@ -339,10 +345,18 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
     );
     created += result.pushed.filter((change) => change.kind === "created").length;
     checkRenames(result);
-    // A page Neon renamed or moved stays so while no note has it yet, as one made by a create
-    // whose answer was lost.
+    // A page Neon renamed or moved stays so until its record has Neon's title and place: while
+    // no note has it yet, as one a lost create made, or while its note's move waits for a
+    // folder's page.
     const index = (h.engine as unknown as { index: MemoryIndex }).index;
-    for (const id of [...world.placed]) if (index.page(id) !== null) world.placed.delete(id);
+    for (const id of [...world.placed]) {
+      const record = index.page(id);
+      const page = h.neon.pages.get(id);
+      if (record === null || page === undefined) continue;
+      const parent =
+        page.parentId !== null ? `page:${page.parentId}` : `teamspace:${page.teamspaceId}`;
+      if (record.title === page.title && record.parent === parent) world.placed.delete(id);
+    }
     await answer(result);
     seed(world);
   }
