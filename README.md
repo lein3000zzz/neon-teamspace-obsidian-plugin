@@ -58,7 +58,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 ## Limits
 
 - Databases and their rows, and pages shared with you from outside your teamspaces, do not sync yet.
-- One device should sync a vault. If another tool carries the vault between devices, turn syncing on for one of them.
+- One device should sync a vault. If another tool carries the vault between devices, turn syncing on for one of them. A device that starts syncing a vault another one synced takes in the notes that match their pages, keeps the others' versions in the conflicts folder where a page differs, and asks before making a page of any note it cannot match.
 - The first sync reads every page before it asks, which takes time, and memory on a phone, for a large workspace.
 - A phone leaves out attachments over 50 MB, both ways, and downloads none whose size Neon does not tell. A desktop leaves out those over 1 GB.
 - When Neon renames a workspace or a teamspace, its whole folder is renamed, with any files of yours in it.
