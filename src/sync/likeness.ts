@@ -1,41 +1,44 @@
 /**
- * Whether a note is another one changed: told by its words, for a note that moved where no
+ * Whether a note is another one changed: told by its paragraphs, for a note that moved where no
  * event said so, or whose event came apart from its text, and was edited too. Most of the
- * words of the note before must still be there, in their order, and not drowned in new ones.
- * Pure, for the tests; the sync pairs notes by it only where one alone is alike.
+ * paragraphs of the note before must still be there, in their order, and not drowned in new
+ * ones; a note of one paragraph must still hold it, or most of its words, in their order. Pure,
+ * for the tests; the sync pairs notes by it only where one alone is alike.
  */
 
-/** The most cells a comparison of words weighs; past them, lines are compared instead. */
-const MAX_CELLS = 4_000_000;
-/** The most cells a comparison of lines weighs: past them, notes are too long to tell. */
-const MAX_LINE_CELLS = 25_000_000;
+/** The most cells a comparison weighs: past them, notes are too long to tell. */
+const MAX_CELLS = 25_000_000;
 
-/** How much of the text before must be kept. */
-const KEPT = 0.6;
+/** How much of the paragraphs before must be kept. */
+const KEPT_LINES = 0.5;
 
-/** A text's words, as Neon's markdown or a note writes them: marks, escapes and block ids aside. */
-function words(text: string): string[] {
-  return text
-    .replace(/^<!-- block \S+ -->$/gm, "")
-    .replace(/\\/g, "")
-    .split(/\s+/)
-    .map((word) =>
-      word
-        .replace(/^[*_~`=#>+\-[\]()!|:]+/, "")
-        .replace(/[*_~`=#>+\-[\]()!|:.,;?"']+$/, "")
-        .toLowerCase(),
-    )
-    .filter((word) => word !== "");
-}
+/** How much of a lone paragraph's words must be kept. */
+const KEPT_WORDS = 0.8;
 
-/** A text's lines that hold something, trimmed, for texts too long to compare word by word. */
+/** The fewest words a lone paragraph is told by when it changed. */
+const FEWEST_WORDS = 3;
+
+/**
+ * A text's lines that hold something, as Neon's markdown or a note writes them alike: block
+ * ids, escapes and emphasis aside, mentions and files as the note's links, case and spaces
+ * folded.
+ */
 function lines(text: string): string[] {
   return text
     .replace(/^<!-- block \S+ -->$/gm, "")
-    .replace(/\\/g, "")
+    .replace(/@\[([^\]]*)\]\(page:[^)]*\)/g, "[[$1]]")
+    .replace(/!\[([^\]]*)\]\(\/api\/v1\/files\/[^)]*\)/g, "![[$1]]")
+    .replace(/[\\*_~=]/g, "")
     .split("\n")
-    .map((line) => line.trim())
+    .map((line) => line.replace(/\s+/g, " ").trim().toLowerCase())
     .filter((line) => line !== "");
+}
+
+function words(line: string): string[] {
+  return line
+    .split(" ")
+    .map((word) => word.replace(/^[`#>+\-[\]()!|:]+/, "").replace(/[`#>+\-[\]()!|:.,;?"']+$/, ""))
+    .filter((word) => word !== "");
 }
 
 /** The length of the longest common subsequence of two lists. */
@@ -64,18 +67,21 @@ function common(a: readonly string[], b: readonly string[]): number {
 }
 
 /**
- * Whether `after` reads as `before` changed: most of `before`'s words kept, in order, and at
- * most about as many again added. Two empty texts, or one, are never alike: only a name tells
- * empty notes apart.
+ * Whether `after` reads as `before` changed: at least half of `before`'s paragraphs kept, in
+ * order, and at most about as many again added; a lone paragraph kept, or edited with most of
+ * its words kept. Two empty texts, or one, are never alike: only a name tells empty notes apart.
  */
 export function alike(before: string, after: string): boolean {
-  let a = words(before);
-  let b = words(after);
+  const a = lines(before);
+  const b = lines(after);
   if (a.length === 0 || b.length === 0) return false;
-  if (a.length * b.length > MAX_CELLS) {
-    a = lines(before);
-    b = lines(after);
-    if (a.length * b.length > MAX_LINE_CELLS) return false;
+  if (b.length > 2 * a.length + 20 || a.length * b.length > MAX_CELLS) return false;
+  if (a.length === 1) {
+    const only = a[0]!;
+    if (b.includes(only)) return true;
+    const kept = words(only);
+    if (kept.length < FEWEST_WORDS) return false;
+    return b.some((line) => common(kept, words(line)) >= KEPT_WORDS * kept.length);
   }
-  return common(a, b) >= KEPT * a.length && b.length <= 2 * a.length + 50;
+  return common(a, b) >= KEPT_LINES * a.length;
 }

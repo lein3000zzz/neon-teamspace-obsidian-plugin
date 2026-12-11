@@ -17,7 +17,7 @@ describe("telling a note changed from another note", () => {
     expect(
       alike(
         "<!-- block 0193 -->\nSee \\[\\[Roadmap\\]\\] and **this**\n\n<!-- block 0194 -->\nMore",
-        "See [[Roadmap]] and __this__\n\nMore, and a line of mine",
+        "See [[Roadmap]] and __this__\n\nMore\n\nAnd a line of mine",
       ),
     ).toBe(true);
   });
@@ -35,8 +35,20 @@ describe("telling a note changed from another note", () => {
   });
 
   it("does not take a note grown to many times its size for it", () => {
-    const grown = ["Fresh", ...Array.from({ length: 80 }, (_, n) => `word${n}`)].join(" ");
+    const grown = ["Fresh", ...Array.from({ length: 80 }, (_, n) => `Line ${n}`)].join("\n\n");
     expect(alike("Fresh", grown)).toBe(false);
+    expect(alike("Fresh", "Fresh start")).toBe(false);
+  });
+
+  it("does not take notes alike in their words alone, paragraph by paragraph another", () => {
+    expect(
+      alike(
+        "Local paragraph 23\n\nNeon paragraph 25\n\nLocal paragraph 31",
+        "Local paragraph 17\n\nLocal paragraph 27\n\nNeon paragraph 28\n\nLocal paragraph 36",
+      ),
+    ).toBe(false);
+    expect(alike("Local paragraph 23", "Local paragraph 17")).toBe(false);
+    expect(alike("The first goal is speed.", "The first goal is speed, above all.")).toBe(true);
   });
 
   it("compares long notes line by line", () => {
