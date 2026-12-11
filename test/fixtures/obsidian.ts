@@ -125,7 +125,7 @@ export function requestUrl(request: unknown): Promise<never> {
   return Promise.reject(new Error("No network in the tests."));
 }
 
-export const Platform = { isDesktopApp: true, isMobileApp: false };
+export const Platform = { isDesktopApp: true, isMobileApp: false, isMobile: false };
 
 /** Every notice shown. */
 export const notices: string[] = [];

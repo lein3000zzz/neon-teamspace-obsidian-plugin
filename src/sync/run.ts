@@ -81,6 +81,7 @@ import {
   type LocalKind,
 } from "./status";
 import { mergeTexts, textChanges } from "./text-diff";
+import { size } from "./summary";
 import { walk, type VaultAdapter } from "./vault";
 
 export interface RunContext {
@@ -1493,6 +1494,7 @@ export class Run {
   ): Promise<number> {
     const { api, vault, index, own } = this.ctx;
     let count = 0;
+    const { maxFileBytes, strictFileSizes } = this.ctx.settings;
     for (const ref of fileRefs(markdown)) {
       const known = index.file(ref.url);
       if (known !== null && (await vault.exists(known.path))) continue;
@@ -1501,6 +1503,18 @@ export class Run {
         const name = safeFileName(
           nameWithExtension(info?.name ?? ref.name, info?.contentType ?? undefined),
         );
+        // Too large for this device, or of a size it cannot tell: the link stays as Neon has it.
+        const length = info?.size ?? null;
+        if (
+          maxFileBytes !== undefined &&
+          (length === null ? strictFileSizes === true : length > maxFileBytes)
+        ) {
+          this.error(
+            `Left ${name}${length === null ? "" : ` (${size(length)})`} out: it may be larger than this device downloads, ${size(maxFileBytes)}.`,
+            { pageId },
+          );
+          continue;
+        }
         const bytes = await this.retry(() => api.downloadFile(ref.url, info?.size ?? null));
         const digest = await sha256(bytes);
         const folder = joinPath(this.root, workspace.folder, this.ctx.settings.attachments);
@@ -1515,6 +1529,8 @@ export class Run {
             this.result.attachments.downloaded += 1;
             break;
           }
+          // A file of another size is another file: it is not read.
+          if (info?.size != null && (await vault.size(candidate)) !== info.size) continue;
           const existing = await vault.readBinary(candidate);
           if (existing !== null && (await sha256(existing)) === digest) {
             path = candidate;
@@ -2101,10 +2117,29 @@ export class Run {
   private async upload(record: PageRecord, paths: ReadonlySet<string>): Promise<boolean> {
     const { api, vault, state, index } = this.ctx;
     let answered = true;
+    const { maxFileBytes } = this.ctx.settings;
     for (const path of paths) {
+      const name = nameOf(path);
+      // Too large for this device, or for Neon at this size before: not read.
+      const length = await vault.size(path);
+      if (length === null) continue;
+      if (maxFileBytes !== undefined && length > maxFileBytes) {
+        this.error(
+          `Left ${name} (${size(length)}) out: it is larger than this device uploads, ${size(maxFileBytes)}.`,
+          { path, pageId: record.id },
+        );
+        continue;
+      }
+      if (state.tooLarge.some((entry) => entry.path === path && entry.size === length)) {
+        this.error(`Left ${name} (${size(length)}) out: Neon takes no file this large.`, {
+          path,
+          pageId: record.id,
+          code: "file_too_large",
+        });
+        continue;
+      }
       const bytes = await vault.readBinary(path);
       if (bytes === null) continue;
-      const name = nameOf(path);
       let entry = state.inflight.find(
         (item): item is Extract<Inflight, { kind: "upload" }> =>
           item.kind === "upload" && item.pageId === record.id && item.path === path,
@@ -2150,6 +2185,12 @@ export class Run {
           // file, so the request stays written down, to be sent again with its key.
           if (refused(error)) state.inflight = state.inflight.filter((item) => item !== entry);
           else answered = false;
+          // Too large: not read again while it stays this size.
+          if (error.status === 413)
+            state.tooLarge = [
+              ...state.tooLarge.filter((item) => item.path !== path),
+              { path, size: bytes.byteLength },
+            ];
           this.error(`Could not upload ${path}: ${error.message}`, {
             path,
             pageId: record.id,

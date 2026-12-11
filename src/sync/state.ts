@@ -157,6 +157,8 @@ export interface SyncState {
    * moved or trashed since.
    */
   unmatched: string[];
+  /** Local files Neon refused as too large, at the size they had: not read again until it changes. */
+  tooLarge: Array<{ path: string; size: number }>;
   /** The conflicts found and not yet dismissed, oldest first. */
   conflicts: StoredConflict[];
 }
@@ -177,6 +179,7 @@ export function emptyState(server: string, person: string, root: string): SyncSt
     unlinked: [],
     detached: [],
     unmatched: [],
+    tooLarge: [],
     conflicts: [],
   };
 }

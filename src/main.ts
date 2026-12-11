@@ -26,6 +26,11 @@ import { renderStatusBar, type PanelActions } from "./ui/render";
 /** The `obsidian://` actions the browser comes back through after the consent page. */
 const CALLBACK_ACTIONS = ["neon-teamspace/auth", "neon-teamspace"];
 
+/** The largest attachment a phone uploads or downloads: Neon's own default limit. */
+const MOBILE_FILE_LIMIT = 50 * 1024 * 1024;
+/** The largest a desktop does, above any limit Neon is likely to have. */
+const DESKTOP_FILE_LIMIT = 1024 * 1024 * 1024;
+
 /** The desktop app's window, which Electron gives Node's `require`. */
 interface NodeWindow {
   require(id: string): unknown;
@@ -268,6 +273,10 @@ export default class NeonTeamspacePlugin extends Plugin {
         attachments: this.store.settings.attachmentsFolder,
         workspaces: this.store.settings.workspaces,
         syncs: this.store.device.syncs,
+        // A phone holds each attachment whole in memory: Neon's own default limit, and none of
+        // unknown size.
+        maxFileBytes: Platform.isMobile ? MOBILE_FILE_LIMIT : DESKTOP_FILE_LIMIT,
+        strictFileSizes: Platform.isMobile,
       }),
       lineBreaks: () => {
         const config = this.app.vault as unknown as { getConfig?: (key: string) => unknown };

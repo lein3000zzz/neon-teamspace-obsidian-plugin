@@ -79,6 +79,12 @@ export class FsVault implements VaultAdapter {
     );
   }
 
+  size(path: string): Promise<number | null> {
+    const full = this.full(path);
+    if (!existsSync(full) || !statSync(full).isFile()) return Promise.resolve(null);
+    return Promise.resolve(statSync(full).size);
+  }
+
   writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {
     mkdirSync(dirname(this.full(path)), { recursive: true });
     writeFileSync(this.full(path), new Uint8Array(bytes));

@@ -78,7 +78,7 @@ function obsidianStub(): Record<string, unknown> {
     TFile: Stub,
     TFolder: Stub,
     Keymap: { isModEvent: () => false },
-    Platform: { isDesktopApp: true, isMobileApp: false },
+    Platform: { isDesktopApp: true, isMobileApp: false, isMobile: false },
     addIcon: () => undefined,
     setIcon: () => undefined,
     debounce: (callback: () => void) => callback,

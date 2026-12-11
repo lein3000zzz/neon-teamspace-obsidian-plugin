@@ -69,6 +69,13 @@ export interface SyncSettings {
   workspaces: string[];
   /** Whether this device syncs with Neon. */
   syncs: boolean;
+  /**
+   * The largest attachment this device uploads or downloads, as a phone holds each whole in
+   * memory; none when unset.
+   */
+  maxFileBytes?: number;
+  /** Whether a download of unknown size is left out too, as on a phone. */
+  strictFileSizes?: boolean;
 }
 
 export interface Timers {

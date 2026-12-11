@@ -91,8 +91,20 @@ export class MemoryVault implements VaultAdapter {
   }
 
   readBinary(path: string): Promise<ArrayBuffer | null> {
+    this.binaryReads.push(path);
     const file = this.files.get(path);
     return Promise.resolve(file instanceof ArrayBuffer ? file : null);
+  }
+
+  /** The paths whose bytes were read, in order. */
+  readonly binaryReads: string[] = [];
+
+  size(path: string): Promise<number | null> {
+    const file = this.files.get(path);
+    if (file === undefined) return Promise.resolve(null);
+    return Promise.resolve(
+      typeof file === "string" ? new TextEncoder().encode(file).byteLength : file.byteLength,
+    );
   }
 
   writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {

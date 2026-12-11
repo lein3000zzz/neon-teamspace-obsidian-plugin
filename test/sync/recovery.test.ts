@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { NeonApiError } from "../../src/api/errors";
 import { bytesOf, textOf } from "../../src/api/http";
 import { FakeNeon } from "../fixtures/neon";
 import { harness } from "../fixtures/sync";
@@ -89,6 +90,66 @@ describe("attachments", () => {
 
     expect(result.errors).toEqual([]);
     expect(h.neon.textOf(id)).toMatch(/^Text\n\n\[photo\.heic\]\(\/api\/v1\/files\/.+\)$/);
+  });
+});
+
+describe("attachments too large for the device", () => {
+  it("are neither read nor uploaded, and the note's other changes go", async () => {
+    const h = harness();
+    h.settings.maxFileBytes = 1024;
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("big.mov", new ArrayBuffer(4096));
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\nMore\n\n![[big.mov]]\n");
+
+    const result = await h.engine.sync();
+
+    expect(h.vault.binaryReads).not.toContain("big.mov");
+    expect(h.neon.count("uploadFile")).toBe(0);
+    expect(result.errors).toEqual([expect.objectContaining({ path: "big.mov" })]);
+    expect(h.neon.textOf(id)).toContain("More");
+  });
+
+  it("are not downloaded, over the limit or, on a phone, of unknown size", async () => {
+    const h = harness();
+    h.settings.maxFileBytes = 1024;
+    const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "");
+    const big = h.neon.addFile(id, "big.png", new ArrayBuffer(4096));
+    const small = h.neon.addFile(id, "small.png", new ArrayBuffer(16));
+    h.neon.edit(id, `![big.png](${big})\n\n![small.png](${small})`);
+
+    const result = await h.engine.sync();
+
+    expect(h.neon.calls).not.toContain(`downloadFile ${big}`);
+    expect(h.neon.calls).toContain(`downloadFile ${small}`);
+    expect(result.errors).toEqual([
+      expect.objectContaining({ message: expect.stringMatching(/^Left big\.png/) as unknown }),
+    ]);
+
+    h.settings.strictFileSizes = true;
+    const other = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Other", "");
+    const unknown = h.neon.addFile(other, "unknown.png", new ArrayBuffer(16));
+    h.neon.edit(other, `![unknown.png](${unknown})`);
+    h.neon.fileInfo = () => Promise.reject(new Error("no size"));
+    await h.engine.sync();
+    expect(h.neon.calls).not.toContain(`downloadFile ${unknown}`);
+  });
+
+  it("refused by Neon as too large, are not read again while their size stays", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Photos", "Text");
+    await h.engine.sync();
+    await h.vault.writeBinary("big.mov", new ArrayBuffer(64));
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text\n\n![[big.mov]]\n");
+    h.neon.uploadFile = () =>
+      Promise.reject(new NeonApiError(413, "file_too_large", "The file is too large."));
+
+    await h.engine.sync();
+    expect(h.vault.binaryReads.filter((path) => path === "big.mov")).toHaveLength(1);
+    await h.vault.write(`${GENERAL}/Photos.md`, "Text, edited\n\n![[big.mov]]\n");
+    await h.engine.sync();
+
+    expect(h.vault.binaryReads.filter((path) => path === "big.mov")).toHaveLength(1);
   });
 });
 
