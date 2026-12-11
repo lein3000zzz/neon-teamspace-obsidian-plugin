@@ -116,12 +116,14 @@
   height: auto;
 }
 
-/* Over Obsidian's `button:not(.clickable-icon)`, as the section headings. */
+/* Over Obsidian's `button:not(.clickable-icon)`, as the section headings. Its buttons keep their
+   text on one line, so a long folder would run under the row's own buttons: let it wrap. */
 .neon-teamspace-panel button.neon-teamspace-row-main {
   background: transparent;
   box-shadow: none;
   border: none;
   cursor: var(--cursor);
+  white-space: normal;
 }
 
 /* The buttons above drop Obsidian's shadow, which is also its focus ring: keep the ring. */

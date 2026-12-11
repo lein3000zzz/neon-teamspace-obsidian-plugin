@@ -154,6 +154,25 @@ describe("the Neon panel", function () {
     );
     await expect(send).toBeDisplayed();
     await screenshot("panel-stale-conflict");
+    // The note's name and folder wrap inside the row instead of running under its buttons.
+    const overflow = await browser.execute(() => {
+      const row = document
+        .querySelector(".neon-teamspace-panel .neon-teamspace-row-actions")
+        ?.closest(".neon-teamspace-row");
+      const main = row?.querySelector(".neon-teamspace-row-main")?.getBoundingClientRect();
+      const tools = row?.querySelector(".neon-teamspace-row-actions")?.getBoundingClientRect();
+      if (row === null || row === undefined || main === undefined || tools === undefined)
+        return "no conflict row";
+      if (main.right > tools.left + 0.5)
+        return `the row's text ends at ${main.right}, its buttons start at ${tools.left}`;
+      for (const span of row.querySelectorAll(".neon-teamspace-row-main > span")) {
+        const box = span.getBoundingClientRect();
+        if (box.right > main.right + 0.5)
+          return `"${span.textContent}" ends at ${box.right}, past its button's end at ${main.right}`;
+      }
+      return null;
+    });
+    assert.equal(overflow, null, `The conflict row's text runs under its buttons: ${overflow}`);
     await send.click();
     await until(
       async () => (await read(path)) === older,
