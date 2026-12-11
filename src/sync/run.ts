@@ -2076,6 +2076,8 @@ export class Run {
         if (here) await this.bindCreate(workspace, request, remote);
         else if (this.createDeletes.has(request.path))
           await this.trashMade(workspace, request, remote);
+        else if (!within(request.path, this.root))
+          await this.detachMade(workspace, request, remote);
         else await this.orphan(workspace, request, remote);
       } catch (error) {
         this.error(`Could not make a page of ${request.path}: ${messageOf(error)}`, {
@@ -2176,6 +2178,37 @@ export class Run {
     await bases.put(remote.id, page.revision, page.markdown);
     state.inflight = state.inflight.filter((entry) => entry !== request);
     this.ask({ kind: "missing", pageId: remote.id, path, title: request.title });
+  }
+
+  /**
+   * The page of a create whose note the person moved out of the root folder: as a synced
+   * note's moved out, it no longer syncs, and the person is asked whether to trash it.
+   */
+  private async detachMade(
+    workspace: WorkspaceRecord,
+    request: CreateRequest,
+    remote: RemotePage,
+  ): Promise<void> {
+    const { api, state, bases, vault } = this.ctx;
+    const page = await this.retry(() => api.pageMarkdown(remote.id));
+    workspace.pages[remote.id] = workspace.pages[remote.id] ?? remote;
+    await bases.put(remote.id, page.revision, page.markdown);
+    const origin = request.origin ?? request.path;
+    // Should the note come back, it is found by the text it holds now.
+    const text = (await vault.read(request.path)) ?? "";
+    const record = {
+      ...this.newRecord(remote.id, workspace.id, remote, origin, page, await sha256(text)),
+      parent: placeParent(request.place),
+      title: request.title,
+      contentSeq: null,
+    };
+    state.inflight = state.inflight.filter((entry) => entry !== request);
+    if (!state.unlinked.includes(remote.id)) state.unlinked.push(remote.id);
+    state.detached = [
+      ...state.detached.filter((entry) => entry.record.id !== remote.id),
+      { record, path: request.path },
+    ];
+    this.ask({ kind: "moved-out", pageId: remote.id, path: request.path, title: request.title });
   }
 
   /**

@@ -285,6 +285,29 @@ describe("a create whose note went before its answer came", () => {
     expect(again.pulled).toEqual([]);
   });
 
+  it("stops syncing the page it made when the note was moved out of the root folder", async () => {
+    const h = await lostCreate();
+    h.engine.own.clear();
+    await h.vault.rename(`${GENERAL}/New.md`, "Archive/New.md");
+    h.engine.noteRenamed(`${GENERAL}/New.md`, "Archive/New.md");
+    await settle();
+
+    const result = await h.engine.sync();
+    const again = await h.engine.sync();
+
+    expect(result.ask).toEqual([
+      expect.objectContaining({ kind: "moved-out", path: "Archive/New.md" }),
+    ]);
+    expect(h.vault.notes()).toEqual(["Archive/New.md", `${GENERAL}/Existing.md`]);
+    expect(titled(h, "New")).toHaveLength(1);
+    expect(again.pulled).toEqual([]);
+    // Back in, it syncs as the page's note.
+    await h.vault.rename("Archive/New.md", `${GENERAL}/New.md`);
+    await h.engine.sync();
+    expect(titled(h, "New")).toHaveLength(1);
+    expect(await h.engine.askList()).toEqual([]);
+  });
+
   it("asks about the page it made when the note is gone, and no note can only be it", async () => {
     const h = await lostCreate();
     h.restart();
