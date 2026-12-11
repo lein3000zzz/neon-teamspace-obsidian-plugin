@@ -184,6 +184,11 @@ export class Run {
   private readonly moved = new Set<string>();
   /** Attachments downloaded in this sync, by URL. */
   private readonly downloaded = new Set<string>();
+  /**
+   * The bases to drop once a save names what replaced them, by page: the revision to keep, or
+   * null for none. Dropped before, a crash would leave a saved index naming a base that is gone.
+   */
+  private readonly pruning = new Map<string, string | null>();
   private mode: SyncMode = "sync";
   /** The notes and folders to sync, or null for everything; they follow a rename this sync makes. */
   private scope: string[] | null;
@@ -274,7 +279,7 @@ export class Run {
           ...(error instanceof NeonApiError ? { code: error.code } : {}),
         });
       }
-      await this.ctx.save();
+      await this.save();
     }
     // Workspaces no longer chosen keep their notes, which no longer sync.
     state.workspaces = state.workspaces.filter((workspace) =>
@@ -299,6 +304,19 @@ export class Run {
     this.result.ask = [...state.ask];
     this.ctx.progress({ phase: "done", done: 1, total: 1 });
     return this.result;
+  }
+
+  /** Saves the state, then drops the bases it no longer names. */
+  private async save(): Promise<void> {
+    await this.ctx.save();
+    const pruning = [...this.pruning];
+    this.pruning.clear();
+    for (const [id, keep] of pruning) await this.ctx.bases.prune(id, keep);
+  }
+
+  /** Drops a page's bases but the one at `keep`, or all of them, at the next save. */
+  private prune(id: string, keep: string | null): void {
+    this.pruning.set(id, keep);
   }
 
   private error(
@@ -778,7 +796,7 @@ export class Run {
       }
       await this.pullContent(workspace, order, laid.notes);
       await this.refreshLinks(workspace);
-      await this.ctx.save();
+      await this.save();
     }
 
     if (this.pushes && fresh) {
@@ -1180,7 +1198,7 @@ export class Run {
     const text = pullNote(this.codec, page.markdown, previous, record.path, record.id);
     if (!(await this.writeNote(record.path, text, note.text))) return;
     await this.ctx.bases.put(record.id, page.revision, page.markdown);
-    await this.ctx.bases.prune(record.id, page.revision);
+    this.prune(record.id, page.revision);
     const stamp = await sha256(text);
     index.putPage({
       ...record,
@@ -1315,7 +1333,7 @@ export class Run {
     index.removePage(record.id);
     this.notes.delete(record.id);
     this.toTrash.delete(record.id);
-    await this.ctx.bases.prune(record.id, null);
+    this.prune(record.id, null);
   }
 
   // Pushing.
@@ -1402,7 +1420,7 @@ export class Run {
         at: this.ctx.now(),
       };
       state.inflight.push(inflight);
-      await this.ctx.save();
+      await this.save();
     }
     const request = inflight;
     let made;
@@ -1450,7 +1468,7 @@ export class Run {
     };
     index.putPage(record);
     state.inflight = state.inflight.filter((entry) => entry !== request);
-    await this.ctx.save();
+    await this.save();
     this.result.pushed.push({ pageId: made.id, path, kind: "created" });
     // The note takes what Neon made of it; with attachments, or a note changed since the
     // request was first written down, a merge sends the rest.
@@ -1655,7 +1673,7 @@ export class Run {
       // back on the person's own change is theirs to do.
       previousStamps: note === text ? record.previousStamps : await this.older(record, text, stamp),
     });
-    await bases.prune(record.id, revision);
+    this.prune(record.id, revision);
     this.notes.set(
       record.id,
       merged === note ? { kind: "clean", text: note } : { kind: "dirty", text: merged },
@@ -1699,7 +1717,7 @@ export class Run {
       return;
     }
     await bases.put(record.id, page.revision, page.markdown);
-    await bases.prune(record.id, page.revision);
+    this.prune(record.id, page.revision);
     const stamp = await sha256(note);
     index.putPage({ ...record, revision: page.revision, stamp, contentSeq: null });
     this.notes.set(record.id, { kind: "clean", text: note });
@@ -1727,7 +1745,7 @@ export class Run {
           at: this.ctx.now(),
         };
         state.inflight.push(entry);
-        await this.ctx.save();
+        await this.save();
       }
       const send = async (item: Extract<Inflight, { kind: "upload" }>) =>
         this.retry(() =>
@@ -1749,7 +1767,7 @@ export class Run {
             fileKind: error.status === 415 ? "file" : entry.fileKind,
           };
           state.inflight = state.inflight.map((item) => (item === entry ? again : item));
-          await this.ctx.save();
+          await this.save();
           entry = again;
           uploaded = await send(again);
         } else {
@@ -1771,7 +1789,7 @@ export class Run {
       });
       state.inflight = state.inflight.filter((item) => item !== entry);
       this.result.attachments.uploaded += 1;
-      await this.ctx.save();
+      await this.save();
     }
   }
 
@@ -1800,7 +1818,7 @@ export class Run {
         }
       }
       index.removePage(id);
-      await this.ctx.bases.prune(id, null);
+      this.prune(id, null);
       const remote = workspace.pages[id];
       if (remote !== undefined) workspace.pages[id] = { ...remote, trashed: true };
       this.toTrash.delete(id);

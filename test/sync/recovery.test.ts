@@ -116,6 +116,33 @@ describe("a crash in the middle of a sync", () => {
     expect(h.neon.count("createPage")).toBe(0);
   });
 
+  it("merges a note edited after the app quit halfway through a pull, on the base it had", async () => {
+    const h = harness();
+    const one = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "One's text");
+    const two = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Two", "Two's text");
+    await h.engine.sync();
+    h.neon.edit(one, "One's text\n\nOne's teammate line");
+    h.neon.edit(two, "Two's text\n\nTwo's teammate line");
+    let writes = 0;
+    h.vault.beforeChange = (what) => {
+      if (what === "write" && ++writes === 2) h.kill();
+    };
+    await h.engine.sync();
+    h.restart();
+    // One was written before the app quit; the person adds a line to it.
+    await h.vault.write(
+      `${GENERAL}/One.md`,
+      "One's text\n\nOne's teammate line\n\nAdded after the restart\n",
+    );
+
+    const result = await h.engine.sync();
+
+    expect(result.conflicts).toEqual([]);
+    expect(h.neon.textOf(one)).toBe("One's text\n\nOne's teammate line\n\nAdded after the restart");
+    expect(h.neon.textOf(two)).toBe("Two's text\n\nTwo's teammate line");
+    expect(h.vault.notes("Neon conflicts")).toEqual([]);
+  });
+
   it("makes one page of a new note when the app quit with the create sent", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");

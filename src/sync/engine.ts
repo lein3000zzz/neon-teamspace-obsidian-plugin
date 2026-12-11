@@ -531,6 +531,8 @@ export class SyncEngine {
         return;
       }
     }
+    // The bases to drop, once the state saved names what replaced them.
+    let prune: string | null | undefined;
     if (choice === "trash") {
       if (api === null) throw new Error("Connect this device to Neon first.");
       try {
@@ -541,7 +543,7 @@ export class SyncEngine {
           throw error;
       }
       this.index.removePage(item.pageId);
-      await this.options.bases.prune(item.pageId, null);
+      prune = null;
     } else if (choice === "restore" && item.kind === "moved-out") {
       // It syncs again: the next sync brings the page back into the root folder, and the note
       // moved out stays the person's.
@@ -566,7 +568,7 @@ export class SyncEngine {
         if (!(await this.options.vault.write(record.path, note, null)))
           throw new Error(`A note is at ${record.path}; sync to settle it.`);
         await this.options.bases.put(item.pageId, page.revision, page.markdown);
-        await this.options.bases.prune(item.pageId, page.revision);
+        prune = page.revision;
         this.index.putPage({
           ...record,
           revision: page.revision,
@@ -581,10 +583,11 @@ export class SyncEngine {
     } else if (choice === "unlink") {
       this.index.removePage(item.pageId);
       if (!state.unlinked.includes(item.pageId)) state.unlinked.push(item.pageId);
-      await this.options.bases.prune(item.pageId, null);
+      prune = null;
     }
     drop();
     await this.save();
+    if (prune !== undefined) await this.options.bases.prune(item.pageId, prune);
   }
 }
 

@@ -142,6 +142,11 @@ export function harness(
   let dead = false;
   const write = files.write.bind(files);
   files.write = (name, text) => (dead ? Promise.resolve() : write(name, text));
+  // The bases, a store of their own, stop with the app too.
+  const put = bases.put.bind(bases);
+  const prune = bases.prune.bind(bases);
+  bases.put = (...args) => (dead ? Promise.resolve() : put(...args));
+  bases.prune = (...args) => (dead ? Promise.resolve() : prune(...args));
   return result;
 }
 
