@@ -94,9 +94,12 @@ describe("the words of the panel and the status bar", () => {
 
   it("say what the next sync does with a change made here", () => {
     expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"], pending: true })).toMatch(
-      /Undo within 10 seconds/,
+      /put the note back before you sync/,
     );
     expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"] })).toMatch(/trashes/);
+    expect(
+      localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"], asks: "sub-pages" }),
+    ).toMatch(/has sub-pages, so the sync asks/);
     expect(localDetail({ path: "N/B/a.md", pageId: "p", kinds: ["moved"], from: "N/A/a.md" })).toBe(
       "From N/A",
     );

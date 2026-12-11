@@ -128,6 +128,6 @@ describe("many notes deleted at once", () => {
     const { changes } = await h.engine.localChanges();
 
     expect(changes).toHaveLength(4);
-    expect(changes.every((change) => change.asks === true)).toBe(true);
+    expect(changes.every((change) => change.asks === "many")).toBe(true);
   });
 });

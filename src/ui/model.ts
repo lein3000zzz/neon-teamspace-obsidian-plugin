@@ -144,11 +144,11 @@ export function incomingWord(kind: IncomingKind): string {
 /** A line under a change here that needs one: what the sync will do with it. */
 export function localDetail(change: LocalChange): string | null {
   if (change.kinds.includes("deleted")) {
-    if (change.asks === true)
-      return "Deleted with many others, or with sub-pages. The sync asks before it trashes anything in Neon.";
-    return change.pending === true
-      ? "Deleted moments ago. Undo within 10 seconds to keep the page; after that, the next sync trashes it."
-      : "The next sync trashes its page in Neon.";
+    if (change.asks === "sub-pages")
+      return "Deleted. Its page has sub-pages, so the sync asks before trashing anything in Neon.";
+    if (change.asks === "many")
+      return "Deleted with more than three others at once. The sync asks about each before trashing anything in Neon.";
+    return "Deleted. The next sync trashes its page in Neon. To keep the page, put the note back before you sync.";
   }
   if (change.kinds.includes("missing"))
     return "Gone without a delete Obsidian saw. The next sync asks what to do.";

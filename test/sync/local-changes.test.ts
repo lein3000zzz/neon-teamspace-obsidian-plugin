@@ -430,6 +430,10 @@ describe("deletes made in the vault", () => {
     h.vault.remove(`${GENERAL}/Alpha.md`);
     h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
     await settle();
+    // The panel tells beforehand that it will ask.
+    expect((await h.engine.localChanges()).changes).toEqual([
+      expect.objectContaining({ pageId: a, kinds: ["deleted"], asks: "sub-pages" }),
+    ]);
     h.timers.advance(DELETE_GRACE);
     await settle();
 

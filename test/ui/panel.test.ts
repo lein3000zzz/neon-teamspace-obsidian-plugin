@@ -203,7 +203,7 @@ describe("the panel", () => {
     ]);
     // A delete within its grace says how to undo it, and is not synced alone.
     expect(rows[3]!.buttons()).toEqual([]);
-    expect(rows[3]!.textContent).toMatch(/Undo within 10 seconds/);
+    expect(rows[3]!.textContent).toMatch(/put the note back before you sync/);
     expect(rows[0]!.byClass("neon-teamspace-tag").map((tag) => tag.textContent)).toEqual([
       "changed",
       "moved",

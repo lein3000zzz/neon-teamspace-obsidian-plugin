@@ -2361,16 +2361,30 @@ export class Run {
     // once ask first.
     const deletes = state.events.filter((event) => event.kind === "delete");
     const many = deletes.length > MASS_DELETE;
+    // A page with sub-pages in Neon asks before it is trashed.
+    const parents = new Set(
+      state.workspaces.flatMap((workspace) =>
+        Object.values(workspace.pages).flatMap((page) =>
+          !page.trashed && page.parent.startsWith("page:") ? [page.parent.slice(5)] : [],
+        ),
+      ),
+    );
     for (const event of deletes) {
       if (event.kind !== "delete") continue;
       const pageId = event.pageId ?? index.pageAt(event.path)?.id ?? null;
       if (pageId !== null && this.toTrash.has(pageId)) continue;
+      const asks =
+        many || event.many === true
+          ? "many"
+          : pageId !== null && parents.has(pageId)
+            ? "sub-pages"
+            : null;
       changes.push({
         path: event.path,
         pageId,
         kinds: ["deleted"],
         ...(event.confirmed ? {} : { pending: true }),
-        ...(many || event.many === true ? { asks: true } : {}),
+        ...(asks === null ? {} : { asks }),
       });
     }
     for (const item of state.ask) {
@@ -2381,7 +2395,9 @@ export class Run {
         path: item.path,
         pageId: item.pageId,
         kinds: [kind],
-        ...(kind === "deleted" ? { asks: true } : {}),
+        ...(kind === "deleted"
+          ? { asks: item.kind === "deleted-parent" ? ("sub-pages" as const) : ("many" as const) }
+          : {}),
       });
     }
     for (const path of this.unknown)
