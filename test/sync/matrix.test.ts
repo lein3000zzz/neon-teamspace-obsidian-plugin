@@ -41,8 +41,9 @@ interface World {
   /** The texts of notes the person deleted. */
   deleted: string[];
   /**
-   * The names of notes the person deleted before they synced: a create sent for one without an
-   * answer may have made its page, which goes to the trash with it.
+   * The first lines of notes the person deleted before they synced: a create sent for one
+   * without an answer may have made its page, which goes to the trash with it, Neon's title for
+   * it what it may be.
    */
   deletedNew: Set<string>;
   /** Pages Neon renamed or moved since the last sync. */
@@ -135,14 +136,15 @@ function descendants(world: World, id: string): string[] {
 function remove(world: World, path: string): void {
   const { vault, engine } = world.h;
   // What the person deletes is theirs to lose, unless it reached Neon first.
-  world.deleted.push(vault.text(path)!);
+  const text = vault.text(path)!;
+  world.deleted.push(text);
   vault.remove(path);
   engine.noteDeleted(path);
   const id = world.pages.get(path);
   world.pages.delete(path);
   if (id !== undefined)
     for (const doomed of [id, ...descendants(world, id)]) world.doomed.add(doomed);
-  else world.deletedNew.add(path.slice(path.lastIndexOf("/") + 1, -3));
+  else world.deletedNew.add(text.split("\n")[0]!);
 }
 
 async function rename(world: World, from: string, to: string, event = true): Promise<void> {
@@ -415,9 +417,10 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   for (const page of h.neon.pages.values()) {
     if (!page.trashed) continue;
     // A page a lost create made, of a note deleted since: teammates may have added to it.
-    const deletedNew =
-      world.deletedNew.has(page.title) &&
-      world.deleted.some((text) => h.neon.textOf(page.id).startsWith(text.split("\n")[0]!));
+    const text = h.neon.textOf(page.id);
+    const deletedNew = [...world.deletedNew].some((line) =>
+      line === "" ? text === "" : text.startsWith(line),
+    );
     expect(world.doomed.has(page.id) || deletedNew, `seed ${seed_}: ${page.title}`).toBe(true);
   }
 }
