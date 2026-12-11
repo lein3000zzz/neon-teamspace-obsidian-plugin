@@ -483,8 +483,10 @@ export class Run {
     const { vault, own } = this.ctx;
     const open = vault.openNote(path);
     if (open !== null) {
+      // Only where no note is: a note open in an editor is one.
+      if (expected === null) return false;
       const current = open.text();
-      if (expected !== undefined && expected !== null && current !== expected) return false;
+      if (expected !== undefined && current !== expected) return false;
       open.apply(textChanges(current, text));
       return true;
     }

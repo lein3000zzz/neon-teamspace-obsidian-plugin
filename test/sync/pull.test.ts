@@ -223,6 +223,32 @@ describe("pulling", () => {
     expect(editor.applied).toEqual([[{ from: 5, to: 9, text: "Two, edited\n" }]]);
   });
 
+  it("writes no new page into a note the person made and opened where it goes, during the sync", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "Neon's plan");
+    const path = "Neon/Acme/General/Plan.md";
+    // After the scan, as the page is read, the person makes the note there and types in it.
+    const read = h.neon.pageMarkdown.bind(h.neon);
+    let editor: ReturnType<typeof h.vault.open> | null = null;
+    h.neon.pageMarkdown = async (id) => {
+      if (editor === null) {
+        h.vault.files.set(path, "");
+        editor = h.vault.open(path);
+        editor.type("My own plan\n");
+      }
+      return read(id);
+    };
+
+    const result = await h.engine.sync();
+
+    expect(editor!.text()).toBe("My own plan\n");
+    expect(editor!.applied).toEqual([]);
+    expect(result.errors).toHaveLength(1);
+    expect(result.errors[0]!.message).toMatch(/^A note appeared at/);
+  });
+
   it("sends a trashed page's note to the trash, keeping a changed note's text first", async () => {
     const h = harness();
     const { neon, workspace, teamspace } = h;
