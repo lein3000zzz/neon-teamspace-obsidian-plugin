@@ -28,6 +28,8 @@ import {
 /** What the panel's controls do. */
 export interface PanelActions {
   sync(mode: SyncMode): void;
+  /** Connects to Neon through the browser. */
+  connect(): void;
   /** Syncs these notes and folders alone. */
   syncOnly(paths: string[]): void;
   check(): void;
@@ -176,6 +178,15 @@ export function renderPanel(
 
   const status = parts.status;
   renderStatus(status, state, now);
+  if (state.connectable && state.blocker !== null) {
+    const connect = body.createEl("button", {
+      cls: "mod-cta neon-teamspace-connect",
+      text: "Connect",
+      attr: { type: "button" },
+    });
+    connect.addEventListener("click", () => actions.connect());
+    key(connect, "connect");
+  }
 
   if (state.ask.length > 0) {
     section(body, view, key, "ask", "Questions", state.ask.length, (body) =>

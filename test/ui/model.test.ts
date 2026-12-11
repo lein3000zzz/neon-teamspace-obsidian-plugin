@@ -61,9 +61,11 @@ describe("the words of the panel and the status bar", () => {
     const waiting = statusText({ ...synced, ask: [item("missing")] }, NOW);
     expect(waiting.text).toBe("Neon: synced 14:05, 1 to look at");
     expect(waiting.label).toMatch(/1 thing waits for you in the Neon panel/);
-    expect(statusText(state({ blocker: "Connect this device to Neon first." }), NOW)).toEqual({
+    expect(
+      statusText(state({ blocker: "Connect to Neon in Settings → Neon Teamspace." }), NOW),
+    ).toEqual({
       text: "Neon: not syncing",
-      label: "Connect this device to Neon first.",
+      label: "Connect to Neon in Settings → Neon Teamspace.",
     });
     const declined = { ...emptyResult("sync"), ran: false, errors: [{ message: "No." }] };
     expect(statusText({ ...synced, last: { at: NOW, result: declined } }, NOW)).toEqual({
@@ -73,9 +75,12 @@ describe("the words of the panel and the status bar", () => {
   });
 
   it("put at the top of the panel what keeps it from syncing", () => {
-    expect(panelStatus(state({ blocker: "Choose the workspaces to sync first." }), NOW)).toBe(
-      "Choose the workspaces to sync first.",
-    );
+    expect(
+      panelStatus(
+        state({ blocker: "Choose the workspaces to sync in Settings → Neon Teamspace." }),
+        NOW,
+      ),
+    ).toBe("Choose the workspaces to sync in Settings → Neon Teamspace.");
     expect(panelStatus(state({ lastSync: NOW }), NOW)).toBe("Last synced 15:30.");
     const stopped = {
       ...emptyResult("sync"),

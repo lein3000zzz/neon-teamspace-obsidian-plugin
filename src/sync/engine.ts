@@ -116,6 +116,8 @@ export const DELETE_GRACE = 10_000;
 const OLDER_SERVER =
   "This Neon Teamspace server is older than 0.2.3, which syncing needs. Ask its owner to update it.";
 
+const NOT_CONNECTED = "Connect to Neon in Settings → Neon Teamspace.";
+
 const SIGN_IN_ENDED =
   "Neon ended this device's sign-in. Connect again in Settings → Neon Teamspace.";
 
@@ -240,11 +242,22 @@ export class SyncEngine {
   blocker(): string | null {
     const settings = this.options.settings();
     if (!settings.syncs)
-      return "This device does not sync with Neon. Turn syncing on for it first.";
-    if (this.options.api() === null)
-      return settings.signedOut === true ? SIGN_IN_ENDED : "Connect this device to Neon first.";
-    if (settings.workspaces.length === 0) return "Choose the workspaces to sync first.";
+      return "To sync from this device, turn on 'This device syncs with Neon' in Settings → Neon Teamspace.";
+    if (this.options.api() === null) {
+      if (settings.signedOut === true) return SIGN_IN_ENDED;
+      return settings.signIn === "token"
+        ? "Paste an API token in Settings → Neon Teamspace to connect to Neon."
+        : NOT_CONNECTED;
+    }
+    if (settings.workspaces.length === 0)
+      return "Choose the workspaces to sync in Settings → Neon Teamspace.";
     return null;
+  }
+
+  /** Whether connecting through the browser is what keeps a sync from running. */
+  canConnect(): boolean {
+    const settings = this.options.settings();
+    return settings.syncs && this.options.api() === null && settings.signIn !== "token";
   }
 
   /** The ask list as it stands. */
@@ -755,7 +768,7 @@ export class SyncEngine {
     // The bases to drop, once the state saved names what replaced them.
     let prune: string | null | undefined;
     if (choice === "trash") {
-      if (api === null) throw new Error("Connect this device to Neon first.");
+      if (api === null) throw new Error(NOT_CONNECTED);
       try {
         await api.trashPage(item.pageId);
       } catch (error) {
@@ -770,7 +783,7 @@ export class SyncEngine {
       // moved out stays the person's.
       state.unlinked = state.unlinked.filter((id) => id !== item.pageId);
     } else if (choice === "restore") {
-      if (api === null) throw new Error("Connect this device to Neon first.");
+      if (api === null) throw new Error(NOT_CONNECTED);
       const record = this.index.page(item.pageId);
       if (record !== null) {
         // The note comes back as Neon has the page.

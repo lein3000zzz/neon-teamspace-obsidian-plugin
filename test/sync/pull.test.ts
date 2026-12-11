@@ -171,7 +171,7 @@ describe("the first sync", () => {
     const result = await h.engine.sync();
 
     expect(result.ran).toBe(false);
-    expect(result.errors[0]?.message).toMatch(/does not sync/);
+    expect(result.errors[0]?.message).toMatch(/turn on 'This device syncs with Neon'/);
     expect(h.neon.calls).toEqual([]);
   });
 });

@@ -167,7 +167,7 @@ describe("Neon's changes", () => {
   it("are not looked for on a device that does not sync", async () => {
     const { h } = await twoPages();
     h.settings.syncs = false;
-    await expect(h.engine.check()).rejects.toThrow(/does not sync/);
+    await expect(h.engine.check()).rejects.toThrow(/turn on 'This device syncs with Neon'/);
   });
 });
 

@@ -137,7 +137,7 @@ describe("the plugin", () => {
     const [status] = mock.statusBar;
     await vi.waitFor(() => expect(status!.textContent).toBe("Neon: not syncing"));
     expect(status!.getAttribute("role")).toBe("button");
-    expect(status!.getAttribute("aria-label")).toMatch(/does not sync/);
+    expect(status!.getAttribute("aria-label")).toMatch(/turn on 'This device syncs with Neon'/);
   });
 
   it("syncs nothing, asks the network nothing and starts no timer as it loads", async () => {
@@ -196,7 +196,7 @@ describe("the plugin", () => {
     // Chosen, it syncs: here it says what keeps it from syncing.
     one.items[0]!.click();
     await vi.waitFor(() =>
-      expect(obsidian.notices).toEqual(["Connect this device to Neon first."]),
+      expect(obsidian.notices).toEqual(["Connect to Neon in Settings → Neon Teamspace."]),
     );
   });
 
@@ -221,6 +221,8 @@ describe("the plugin", () => {
     await vi.waitFor(() =>
       expect(view.contentEl.button("Sync: pull, then push").disabled).toBe(true),
     );
-    expect(view.contentEl.textContent).toContain("This device does not sync with Neon.");
+    expect(view.contentEl.textContent).toContain(
+      "To sync from this device, turn on 'This device syncs with Neon'",
+    );
   });
 });

@@ -17,6 +17,7 @@ export type EngineView = Pick<
   SyncEngine,
   | "lastSync"
   | "blocker"
+  | "canConnect"
   | "sync"
   | "localChanges"
   | "check"
@@ -29,6 +30,8 @@ export type EngineView = Pick<
 export interface PanelState {
   /** What keeps a sync from running, or null. */
   blocker: string | null;
+  /** Whether connecting through the browser would let it run. */
+  connectable: boolean;
   /** The sync running now. */
   running: { mode: SyncMode; scope: readonly string[] | null } | null;
   progress: SyncProgress | null;
@@ -61,6 +64,7 @@ export interface ControllerOptions {
 export function initialState(): PanelState {
   return {
     blocker: null,
+    connectable: false,
     running: null,
     progress: null,
     lastSync: null,
@@ -169,6 +173,7 @@ export class SyncController {
       conflicts,
       ask,
       blocker: this.engine.blocker(),
+      connectable: this.engine.canConnect(),
       lastSync: this.engine.lastSync,
     });
     if (local) await this.look();

@@ -241,6 +241,7 @@ export default class NeonTeamspacePlugin extends Plugin {
   private panelActions(): PanelActions {
     return {
       sync: (mode) => void this.sync(mode),
+      connect: () => void this.connect(),
       syncOnly: (paths) => void this.sync("sync", paths),
       check: () => void this.ui?.check(),
       open: (path, newLeaf) => {

@@ -134,7 +134,7 @@ describe("the panel's controller", () => {
     const { h, ui } = await setup();
     h.settings.syncs = false;
     await ui.check();
-    expect(ui.state.blocker).toMatch(/does not sync/);
+    expect(ui.state.blocker).toMatch(/turn on 'This device syncs with Neon'/);
     expect(ui.state.incoming).toBeNull();
     expect(h.neon.count("workspacePages")).toBe(1);
 

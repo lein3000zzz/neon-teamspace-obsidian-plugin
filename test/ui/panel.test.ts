@@ -31,6 +31,7 @@ function recorder(files: string[] = []) {
   const calls: unknown[][] = [];
   const actions: PanelActions = {
     sync: (mode) => calls.push(["sync", mode]),
+    connect: () => calls.push(["connect"]),
     syncOnly: (paths) => calls.push(["syncOnly", paths]),
     check: () => calls.push(["check"]),
     open: (path, newLeaf) => calls.push(["open", path, newLeaf]),
@@ -114,9 +115,22 @@ describe("the panel", () => {
     running.root.button("Sync: pull, then push").click();
     expect(running.calls).toEqual([]);
 
-    const blocked = draw({ lastSync: NOW, blocker: "Connect this device to Neon first." });
+    const blocked = draw({
+      lastSync: NOW,
+      blocker: "Connect to Neon in Settings → Neon Teamspace.",
+    });
     expect(blocked.root.button("Push to Neon").disabled).toBe(true);
-    expect(blocked.status.textContent).toBe("Connect this device to Neon first.");
+    expect(blocked.status.textContent).toBe("Connect to Neon in Settings → Neon Teamspace.");
+    expect(blocked.root.findAll((element) => element.textContent === "Connect")).toEqual([]);
+  });
+
+  it("offers to connect when that is what keeps a sync from running", () => {
+    const { root, calls } = draw({
+      blocker: "Connect to Neon in Settings → Neon Teamspace.",
+      connectable: true,
+    });
+    root.button("Connect").click();
+    expect(calls).toEqual([["connect"]]);
   });
 
   it("offers no push before the first sync", () => {

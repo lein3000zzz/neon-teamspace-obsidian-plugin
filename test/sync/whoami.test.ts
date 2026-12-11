@@ -77,4 +77,25 @@ describe("a sync Neon does not let in", () => {
     expect(h.neon.calls).toEqual(["whoami "]);
     await expect(h.engine.check()).rejects.toThrow(/older than 0\.2\.3/);
   });
+
+  it("names the setting that keeps a sync from running", () => {
+    const h = harness();
+    h.settings.syncs = false;
+    expect(h.engine.blocker()).toBe(
+      "To sync from this device, turn on 'This device syncs with Neon' in Settings → Neon Teamspace.",
+    );
+    expect(h.engine.canConnect()).toBe(false);
+    h.settings.syncs = true;
+    h.connected.yes = false;
+    expect(h.engine.blocker()).toBe("Connect to Neon in Settings → Neon Teamspace.");
+    expect(h.engine.canConnect()).toBe(true);
+    h.settings.signIn = "token";
+    expect(h.engine.blocker()).toBe(
+      "Paste an API token in Settings → Neon Teamspace to connect to Neon.",
+    );
+    expect(h.engine.canConnect()).toBe(false);
+    h.connected.yes = true;
+    h.settings.workspaces = [];
+    expect(h.engine.blocker()).toBe("Choose the workspaces to sync in Settings → Neon Teamspace.");
+  });
 });
