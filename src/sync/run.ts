@@ -1958,59 +1958,67 @@ export class Run {
     const waiting = new Set(
       state.inflight.flatMap((entry) => (entry.kind === "create" ? [entry.path] : [])),
     );
+    // Level by level, parents first: a level's creates are written down, and saved once,
+    // before any is sent, so a retry after a crash sends each again with its key.
+    const levels = new Map<number, string[]>();
     for (const path of paths) {
-      if (waiting.has(path)) continue;
-      if (this.unsure.has(path)) {
-        this.result.waiting.push(path);
-        continue;
-      }
-      // A note matched with no page by a device with no record of it waits for the person.
-      if (state.unmatched.includes(path)) continue;
-      this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
-      const place = this.placeOf(path, null);
-      if (place === null || place.parent === null) {
-        this.error(
-          `${path} is not in a teamspace's folder or under a page, so it has no place in Neon.`,
-          { path },
-        );
-        continue;
-      }
-      const text = await vault.read(path);
-      if (text === null) continue;
-      try {
-        await this.createPage(workspace, path, place.parent, place.title, text);
-        this.unknown.delete(path);
-      } catch (error) {
-        this.error(`Could not make a page of ${path}: ${messageOf(error)}`, {
+      const depth = path.split("/").length;
+      levels.set(depth, [...(levels.get(depth) ?? []), path]);
+    }
+    for (const level of levels.values()) {
+      const requests: CreateRequest[] = [];
+      for (const path of level) {
+        if (waiting.has(path)) continue;
+        if (this.unsure.has(path)) {
+          this.result.waiting.push(path);
+          continue;
+        }
+        // A note matched with no page by a device with no record of it waits for the person.
+        if (state.unmatched.includes(path)) continue;
+        const place = this.placeOf(path, null);
+        if (place === null || place.parent === null) {
+          this.error(
+            `${path} is not in a teamspace's folder or under a page, so it has no place in Neon.`,
+            { path },
+          );
+          continue;
+        }
+        const text = await vault.read(path);
+        if (text === null) continue;
+        const request: CreateRequest = {
+          kind: "create",
+          ref: this.ctx.newRef(),
           path,
-          ...(error instanceof NeonApiError ? { code: error.code } : {}),
-        });
+          workspaceId: workspace.id,
+          place: placeOf(place.parent),
+          title: place.title,
+          // Links to files not uploaded yet go as they are; a merge sends them once they are.
+          markdown: pushNote(this.codec, text, null, path, "", new Set<string>()),
+          at: this.ctx.now(),
+        };
+        state.inflight.push(request);
+        requests.push(request);
+      }
+      if (requests.length === 0) continue;
+      await this.save();
+      for (const request of requests) {
+        this.ctx.progress({ phase: "push", done: 0, total: paths.length, path: request.path });
+        try {
+          await this.createPage(workspace, request);
+          this.unknown.delete(request.path);
+        } catch (error) {
+          this.error(`Could not make a page of ${request.path}: ${messageOf(error)}`, {
+            path: request.path,
+            ...(error instanceof NeonApiError ? { code: error.code } : {}),
+          });
+        }
       }
     }
   }
 
-  private async createPage(
-    workspace: WorkspaceRecord,
-    path: string,
-    parent: ParentKey,
-    title: string,
-    text: string,
-  ): Promise<void> {
-    const { state } = this.ctx;
-    const pushed = pushNote(this.codec, text, null, path, "", new Set<string>());
-    const request: CreateRequest = {
-      kind: "create",
-      ref: this.ctx.newRef(),
-      path,
-      workspaceId: workspace.id,
-      place: placeOf(parent),
-      title,
-      // Links to files not uploaded yet go as they are; a merge sends them once they are.
-      markdown: pushed,
-      at: this.ctx.now(),
-    };
-    state.inflight.push(request);
-    await this.save();
+  /** Sends a create written down, and binds the page it made to its note. */
+  private async createPage(workspace: WorkspaceRecord, request: CreateRequest): Promise<void> {
+    const parent = placeParent(request.place);
     const made = await this.sendCreate(request);
     const remote: RemotePage = {
       id: made.id,
@@ -2081,7 +2089,6 @@ export class Run {
         copy,
         reason: "no-base",
       });
-      await this.save();
       return;
     }
     const page = await this.retry(() => api.pageMarkdown(remote.id));
@@ -2110,7 +2117,6 @@ export class Run {
         await bases.put(remote.id, page.revision, page.markdown);
         index.putPage({ ...record, stamp: await sha256(note), syncedAt: this.ctx.now() });
         this.notes.set(remote.id, { kind: "clean", text: note });
-        await this.save();
         return;
       }
     }
@@ -2125,7 +2131,6 @@ export class Run {
       stamp: await sha256(pullNote(this.codec, page.markdown, text, path, remote.id)),
     });
     this.notes.set(remote.id, { kind: "dirty", text });
-    await this.save();
   }
 
   /**
@@ -2743,6 +2748,13 @@ export class Run {
     const { api, vault, state, index } = this.ctx;
     let answered = true;
     const { maxFileBytes } = this.ctx.settings;
+    // The uploads to send, each written down with its key, all saved once before any goes.
+    const sending: Array<{
+      path: string;
+      stat: { size: number; mtime: number } | null;
+      entry: Extract<Inflight, { kind: "upload" }>;
+    }> = [];
+    let added = false;
     for (const path of paths) {
       const name = nameOf(path);
       // Too large for this device, or for Neon at this size before: not read.
@@ -2764,8 +2776,6 @@ export class Run {
         });
         continue;
       }
-      const bytes = await vault.readBinary(path);
-      if (bytes === null) continue;
       let entry = state.inflight.find(
         (item): item is Extract<Inflight, { kind: "upload" }> =>
           item.kind === "upload" && item.pageId === record.id && item.path === path,
@@ -2781,8 +2791,15 @@ export class Run {
           at: this.ctx.now(),
         };
         state.inflight.push(entry);
-        await this.save();
+        added = true;
       }
+      sending.push({ path, stat, entry });
+    }
+    if (added) await this.save();
+    for (const { path, stat, entry: written } of sending) {
+      let entry = written;
+      const bytes = await vault.readBinary(path);
+      if (bytes === null) continue;
       const send = async (item: Extract<Inflight, { kind: "upload" }>) =>
         this.retry(() =>
           api.uploadFile(record.id, { name: item.name, bytes }, item.fileKind, item.ref),
@@ -2844,7 +2861,6 @@ export class Run {
       });
       state.inflight = state.inflight.filter((item) => item !== entry);
       this.result.attachments.uploaded += 1;
-      await this.save();
     }
     return answered;
   }

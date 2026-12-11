@@ -50,3 +50,32 @@ describe("the vault's events, many at once", () => {
     );
   }, 60_000);
 });
+
+describe("the state written while new notes and files are sent", () => {
+  it("is saved once before a level of creates goes, and once a file's uploads go, not each", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");
+    await h.engine.sync();
+    for (let n = 0; n < 20; n += 1)
+      await h.vault.write(`Neon/Acme/General/New ${n}.md`, `Text ${n}\n`);
+    for (let n = 0; n < 5; n += 1)
+      await h.vault.writeBinary(`photo ${n}.png`, new TextEncoder().encode(`png ${n}`).buffer);
+    await h.vault.write(
+      "Neon/Acme/General/Existing.md",
+      `x\n\n${[0, 1, 2, 3, 4].map((n) => `![[photo ${n}.png]]`).join("\n\n")}\n`,
+    );
+    let writes = 0;
+    const write = h.files.write.bind(h.files);
+    h.files.write = (name, text) => {
+      writes += 1;
+      return write(name, text);
+    };
+
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(h.neon.count("createPage")).toBe(20);
+    expect(h.neon.count("uploadFile")).toBe(5);
+    expect(writes).toBeLessThanOrEqual(5);
+  });
+});
