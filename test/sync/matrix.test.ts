@@ -5,15 +5,20 @@
  * deleted, or leave the vault and Neon apart once nothing changes any more.
  *
  * Beside plain edits, the person moves notes out of the root folder and back, deletes a note and
- * renames another onto its name, renames and moves notes while Obsidian is closed, and makes
- * empty notes; and Neon now and then loses the answers of creates and merges, or answers them
- * with a server error once the work is done. SEEDS, FROM and STEPS in the environment set which
- * runs and how long, for a longer search than the tests make by default; LOG prints each step,
- * with `--silent=false`.
+ * renames another onto its name, renames and moves notes while Obsidian is closed, or outside it
+ * while it runs, as Finder does, which Obsidian tells of as a delete and a create, edits notes
+ * and moves them so, deletes a page's folder of notes, links new attachments, and makes empty
+ * notes; the plugin starts again now and then, or the app quits before the last events are
+ * saved, and a day goes by between syncs. Neon now and then loses the answers of creates,
+ * merges and uploads, or answers them with a server error once the work is done. A question
+ * about a note missing is asked only of one the sync could not have seen go. SEEDS, FROM and
+ * STEPS in the environment set which runs and how long, for a longer search than the tests make
+ * by default; LOG prints each step, with `--silent=false`.
  */
 
 import { describe, expect, it } from "vitest";
 
+import { stripBlockIds } from "../../src/codec";
 import { DELETE_GRACE } from "../../src/sync/engine";
 import { sha256 } from "../../src/sync/hash";
 import type { MemoryIndex } from "../../src/sync/index-store";
@@ -41,9 +46,8 @@ interface World {
   /** The texts of notes the person deleted. */
   deleted: string[];
   /**
-   * The first lines of notes the person deleted before they synced: a create sent for one
-   * without an answer may have made its page, which goes to the trash with it, Neon's title for
-   * it what it may be.
+   * The paths of notes the person deleted before they synced: a create sent for one without an
+   * answer may have made its page, which goes to the trash with it.
    */
   deletedNew: Set<string>;
   /** Pages Neon renamed or moved since the last sync. */
@@ -60,6 +64,13 @@ interface World {
   edited: Set<string>;
   /** Notes renamed while Obsidian was closed since the last sync, which are not edited too. */
   closed: Set<string>;
+  /** Pages whose notes moved or went since the last sync. */
+  touched: Set<string>;
+  /**
+   * Pages whose notes moved or went where the plugin could not see it, as the app quit before
+   * it saved the events: the only ones a sync may ask about as missing.
+   */
+  unseen: Set<string>;
   counter: number;
 }
 
@@ -71,12 +82,18 @@ function livePages(world: World) {
   return [...world.h.neon.pages.values()].filter((page) => !page.trashed && page.kind === "page");
 }
 
+/** The engine's index. */
+function index(world: World): MemoryIndex {
+  return (world.h.engine as unknown as { index: MemoryIndex }).index;
+}
+
 /** Where each synced note is, as the index has it after a sync. */
 function seed(world: World): void {
   const index = (world.h.engine as unknown as { index: MemoryIndex }).index;
   world.pages = new Map(index.pages().map((record) => [record.path, record.id]));
   world.edited.clear();
   world.closed.clear();
+  world.touched.clear();
 }
 
 /** The person renamed or moved a note or a folder: its pages follow. */
@@ -85,6 +102,7 @@ function follow(world: World, from: string, to: string): void {
     if (path !== from && !path.startsWith(`${from}/`)) continue;
     world.pages.delete(path);
     world.pages.set(`${to}${path.slice(from.length)}`, id);
+    world.touched.add(id);
   }
 }
 
@@ -142,9 +160,10 @@ function remove(world: World, path: string): void {
   engine.noteDeleted(path);
   const id = world.pages.get(path);
   world.pages.delete(path);
-  if (id !== undefined)
+  if (id !== undefined) {
+    world.touched.add(id);
     for (const doomed of [id, ...descendants(world, id)]) world.doomed.add(doomed);
-  else world.deletedNew.add(text.split("\n")[0]!);
+  } else world.deletedNew.add(path);
 }
 
 async function rename(world: World, from: string, to: string, event = true): Promise<void> {
@@ -158,7 +177,34 @@ async function rename(world: World, from: string, to: string, event = true): Pro
       marks.add(`${to}${path.slice(from.length)}`);
     }
   }
-  if (!event) world.closed.add(to);
+  if (!event) {
+    world.closed.add(to);
+    const id = world.pages.get(to);
+    if (id !== undefined) world.unseen.add(id);
+  }
+}
+
+/** Moved outside Obsidian while it runs, by Finder or a shell: a delete and a create. */
+async function moveOutside(world: World, from: string, to: string): Promise<void> {
+  const { vault, engine, bases } = world.h;
+  // A note of an empty page is any note: moved outside Obsidian, edited, it may be a new one.
+  const id = world.pages.get(from);
+  const record = id === undefined ? null : index(world).page(id);
+  const base = record === null ? null : await bases.get(record.id, record.revision);
+  if (record !== null && base !== null && stripBlockIds(base).body.trim() === "")
+    world.doomed.add(record.id);
+  // So is a new note's empty text: the page a lost create made of it may go as it moves.
+  if (id === undefined && vault.text(from)!.trim() === "") world.deletedNew.add(from);
+  await vault.rename(from, to);
+  follow(world, from, to);
+  for (const marks of [world.edited, world.closed]) if (marks.delete(from)) marks.add(to);
+  if (world.next() < 0.5) {
+    engine.noteDeleted(from);
+    engine.noteCreated(to);
+  } else {
+    engine.noteCreated(to);
+    engine.noteDeleted(from);
+  }
 }
 
 /**
@@ -182,6 +228,43 @@ async function localStep(world: World): Promise<void> {
   world.counter += 1;
   const leaf = (note: string): boolean =>
     !notes.some((other) => other.startsWith(`${note.slice(0, -3)}/`));
+  const extra = world.next();
+  if (path !== undefined && extra < 0.06 && leaf(path) && !world.closed.has(path)) {
+    // Renamed outside Obsidian while it runs, and now and then edited first.
+    if (world.next() < 0.5 && vault.text(path)!.trim() !== "") {
+      const line = `Local paragraph ${world.counter}`;
+      world.written.push(line);
+      await vault.write(path, `${vault.text(path)!.trimEnd()}\n\n${line}\n`);
+      world.edited.add(path);
+    }
+    await moveOutside(
+      world,
+      path,
+      `${path.slice(0, path.lastIndexOf("/"))}/Moved ${world.counter}.md`,
+    );
+    await settle();
+    return;
+  }
+  if (path !== undefined && extra < 0.11 && !world.closed.has(path)) {
+    // A new attachment, linked from the note.
+    const file = `img ${world.counter}.png`;
+    await vault.writeBinary(file, new TextEncoder().encode(`png ${world.counter}`).buffer);
+    await vault.write(path, `${vault.text(path)!.trimEnd()}\n\n![[${file}]]\n`);
+    world.edited.add(path);
+    return;
+  }
+  if (path !== undefined && extra < 0.14 && !leaf(path)) {
+    // A page's folder of notes deleted, the folder told of last, as Obsidian does.
+    const folder = path.slice(0, -3);
+    for (const note of notes.filter((other) => other.startsWith(`${folder}/`))) {
+      remove(world, note);
+    }
+    for (const sub of [...vault.folders])
+      if (sub === folder || sub.startsWith(`${folder}/`)) vault.folders.delete(sub);
+    world.h.engine.noteDeleted(folder);
+    await settle();
+    return;
+  }
   if (path === undefined || roll < 0.12) {
     const title = `Local ${world.counter}`;
     const folder = path === undefined || world.next() < 0.5 ? ROOT : path.slice(0, -3);
@@ -251,7 +334,7 @@ async function localStep(world: World): Promise<void> {
 function fault(world: World): void {
   const { neon } = world.h;
   if (world.next() >= 0.15) return;
-  const method = world.next() < 0.5 ? "createPage" : "editMarkdown";
+  const method = pick(world, ["createPage", "editMarkdown", "uploadFile"] as const)!;
   const status = pick(world, [0, 500, 504])!;
   // Once, which the sync sends again; or every time it is sent in a sync, for the next.
   const times = world.next() < 0.5 ? 1 : 5;
@@ -271,6 +354,8 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
     pages: new Map(),
     edited: new Set(),
     closed: new Set(),
+    touched: new Set(),
+    unseen: new Set(),
     counter: 0,
   };
   for (const title of ["Alpha", "Beta", "Gamma"]) {
@@ -282,8 +367,15 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   seed(world);
   const before = h.neon.pages.size;
   let created = 0;
+  // The page a lost create made of a note the person deleted since is theirs to trash.
+  const doomDeletedNew = (result: SyncResult): void => {
+    for (const change of result.pushed)
+      if (change.kind === "trashed" && world.deletedNew.has(change.path))
+        world.doomed.add(change.pageId);
+  };
   // A rename made here gives way only to one Neon made too.
   const checkRenames = (result: SyncResult): void => {
+    doomDeletedNew(result);
     // A page made by a create whose answer was lost is bound with the title it was made with:
     // a rename Neon made before then is Neon's too.
     const made = new Set(
@@ -300,8 +392,15 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   // closed whose text another note holds too: its page is trashed, and the note, if any, made a
   // page anew.
   const answer = async (result: SyncResult): Promise<void> => {
+    const known = new Set(world.pages.values());
     for (const item of result.ask) {
       const trash = item.kind === "missing";
+      // Asked only of a note the sync could not see go, or of the page a lost create made.
+      if (trash)
+        expect(
+          world.unseen.has(item.pageId) || !known.has(item.pageId),
+          `seed ${seed_}: missing ${item.path}`,
+        ).toBe(true);
       if (trash)
         for (const id of [item.pageId, ...descendants(world, item.pageId)]) world.doomed.add(id);
       await h.engine.resolve(item, trash ? "trash" : "restore");
@@ -311,8 +410,30 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   for (let step = 0; step < Number(process.env.STEPS ?? 6); step += 1) {
     for (let n = 0; n < 2; n += 1) await remoteStep(world);
     for (let n = 0; n < 2; n += 1) await localStep(world);
+    const life = world.next();
+    if (life < 0.05) {
+      // The app quits before it saves the last events: what moved since may go unseen.
+      try {
+        h.kill();
+      } catch {
+        // Killed.
+      }
+      h.engine.stop();
+      for (const id of world.touched) world.unseen.add(id);
+      h.restart();
+      await h.engine.load();
+    } else if (life < 0.15) {
+      // The plugin starts again: its events are saved as it stops, and a delete still in its
+      // grace is asked about at the next sync.
+      for (const id of world.touched) world.unseen.add(id);
+      h.restart();
+      await settle();
+      await h.engine.load();
+    }
     h.timers.advance(DELETE_GRACE);
     await settle();
+    // A day between syncs now and then, past a key's life.
+    if (world.next() < 0.05) h.timers.now += 21 * 60 * 60 * 1000;
     fault(world);
     if (world.next() < 0.5) {
       // "Sync this only", on a note or a folder, then more changes in Neon.
@@ -338,6 +459,9 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
       await remoteStep(world);
     }
     log?.(`--- step ${step}: vault ${JSON.stringify(h.vault.notes())}`);
+    log?.(
+      `events ${JSON.stringify((h.engine as unknown as { state: { events: unknown } }).state.events)}`,
+    );
     const result = await h.engine.sync();
     log?.(
       JSON.stringify({
@@ -373,6 +497,7 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
   h.neon.clearFaults();
   for (let n = 0; n < 2; n += 1) {
     const settled = await h.engine.sync();
+    doomDeletedNew(settled);
     created += settled.pushed.filter((change) => change.kind === "created").length;
     await answer(settled);
   }
@@ -407,21 +532,27 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
     if (world.deleted.some((text) => text.includes(line))) continue;
     expect(everywhere, `seed ${seed_}: ${line}`).toContain(line);
   }
-  // Each page out of the trash has one note, which says what the page says.
+  // Each page out of the trash has one note, which says what the page says, an attachment as
+  // its link to the file.
   const notes = h.vault.notes("Neon").map((path) => h.vault.text(path)!.trimEnd());
   expect(notes.length, `seed ${seed_}: notes`).toBe(live.length);
   for (const page of live) {
-    expect(notes, `seed ${seed_}: ${page.title}`).toContain(h.neon.textOf(page.id).trimEnd());
+    const said = h.neon
+      .textOf(page.id)
+      .replace(/!\[([^\]]*)\]\(\/api\/v1\/files\/[^)]*\)/g, "![[$1]]")
+      .trimEnd();
+    expect(notes, `seed ${seed_}: ${page.title}`).toContain(said);
+  }
+  // No file is stored twice for a page, however its uploads' answers went.
+  const stored = new Set<string>();
+  for (const file of h.neon.files.values()) {
+    const key = `${file.pageId} ${file.sha256}`;
+    expect(stored.has(key), `seed ${seed_}: ${file.name} twice`).toBe(false);
+    stored.add(key);
   }
   // Nothing went to the trash that nobody deleted or trashed.
   for (const page of h.neon.pages.values()) {
-    if (!page.trashed) continue;
-    // A page a lost create made, of a note deleted since: teammates may have added to it.
-    const text = h.neon.textOf(page.id);
-    const deletedNew = [...world.deletedNew].some((line) =>
-      line === "" ? text === "" : text.startsWith(line),
-    );
-    expect(world.doomed.has(page.id) || deletedNew, `seed ${seed_}: ${page.title}`).toBe(true);
+    if (page.trashed) expect(world.doomed.has(page.id), `seed ${seed_}: ${page.title}`).toBe(true);
   }
 }
 
