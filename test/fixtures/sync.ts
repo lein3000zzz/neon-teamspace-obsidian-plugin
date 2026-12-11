@@ -154,8 +154,29 @@ export function harness(
   return result;
 }
 
-/** Waits for the engine's event handling, which runs on promises. */
+/**
+ * The SHA-256 digests under way. Node works out a Web Crypto digest on a thread of its own, so
+ * it settles on no promise a test can drain, and may settle after a timer set later: the stamp
+ * an event handler takes, or the checksum of a state save, can outlast a turn of the loop.
+ */
+const digests = new Set<Promise<ArrayBuffer>>();
+const subtle = globalThis.crypto.subtle;
+const digest = subtle.digest.bind(subtle);
+subtle.digest = (algorithm, data) => {
+  const done = digest(algorithm, data);
+  digests.add(done);
+  const forget = (): void => {
+    digests.delete(done);
+  };
+  done.then(forget, forget);
+  return done;
+};
+
+/** Waits for the engine's event handling, which runs on promises and on SHA-256 digests. */
 export async function settle(): Promise<void> {
-  for (let i = 0; i < 20; i += 1) await Promise.resolve();
-  await new Promise((resolve) => setTimeout(resolve, 0));
+  do {
+    for (let i = 0; i < 20; i += 1) await Promise.resolve();
+    await Promise.allSettled([...digests]);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+  } while (digests.size > 0);
 }
