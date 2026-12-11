@@ -211,9 +211,65 @@ describe("a device whose index is gone", () => {
       expect.objectContaining({ kind: "copy", reason: "no-base" }),
     ]);
     expect(vault.text(`${GENERAL}/Changed.md`)).toBe("Neon's text\n");
-    expect(result.waiting).toEqual([`${GENERAL}/Local only.md`]);
+    expect(result.ask).toEqual([
+      expect.objectContaining({ kind: "unmatched", path: `${GENERAL}/Local only.md` }),
+    ]);
     expect(neon.count("editMarkdown")).toBe(0);
     expect(neon.count("createPage")).toBe(0);
+
+    // Not at the next sync either, until the person says to make a page of it.
+    await second.engine.sync();
+    expect(neon.count("createPage")).toBe(0);
+    await second.engine.resolve(result.ask[0]!, "restore");
+    await second.engine.sync();
+    expect(neon.pageByTitle("Local only")).toBeDefined();
+    expect(neon.count("createPage")).toBe(1);
+  });
+
+  it("takes in a note of a page Neon renamed or moved since, and makes no second page", async () => {
+    const neon = new FakeNeon();
+    const first = harness({ neon });
+    const plan = neon.addPage(
+      first.workspace,
+      { teamspace_id: first.teamspace },
+      "Plan",
+      "The plan",
+    );
+    const goals = neon.addPage(first.workspace, { teamspace_id: first.teamspace }, "Goals", "Ours");
+    await first.engine.sync();
+    neon.rename(plan, "Plan 2027");
+    neon.move(goals, { parent_id: plan });
+    const old = neon.addPage(first.workspace, { teamspace_id: first.teamspace }, "Old", "Gone");
+    await first.engine.sync();
+    neon.trash(old);
+    const vault = new MemoryVault();
+    for (const [path, value] of first.vault.files) vault.files.set(path, value);
+    for (const folder of first.vault.folders) vault.folders.add(folder);
+    // This vault is as it was before Neon's changes, and Old's note is still in it.
+    vault.files.clear();
+    await vault.write(`${GENERAL}/Plan.md`, "The plan\n");
+    await vault.write(`${GENERAL}/Goals.md`, "Ours\n");
+    await vault.write(`${GENERAL}/Old.md`, "Gone\n");
+
+    const second = harness({ neon, vault, device: "device-2" });
+    const result = await second.engine.sync();
+    await second.engine.sync();
+
+    expect(neon.count("createPage")).toBe(0);
+    expect(neon.count("editMarkdown")).toBe(0);
+    expect(vault.notes(GENERAL)).toEqual([
+      `${GENERAL}/Old.md`,
+      `${GENERAL}/Plan 2027.md`,
+      `${GENERAL}/Plan 2027/Goals.md`,
+    ]);
+    expect(result.ask).toEqual([
+      expect.objectContaining({ kind: "unmatched", path: `${GENERAL}/Old.md` }),
+    ]);
+    // Left out of Neon, it stays as it is.
+    await second.engine.resolve(result.ask[0]!, "keep");
+    await second.engine.sync();
+    expect(neon.count("createPage")).toBe(0);
+    expect(await second.engine.askList()).toEqual([]);
   });
 });
 

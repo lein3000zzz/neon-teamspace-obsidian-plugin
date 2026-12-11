@@ -101,7 +101,13 @@ export type AskItem =
   /** Its note was deleted, and the page has sub-pages, which trashing it would trash too. */
   | { kind: "deleted-parent"; pageId: string; path: string; title: string }
   /** Its note was moved out of the root folder, which stops syncing it: trash the page too? */
-  | { kind: "moved-out"; pageId: string; path: string; title: string };
+  | { kind: "moved-out"; pageId: string; path: string; title: string }
+  /**
+   * A note a device with no record of the folder found and could match with no page, as one
+   * renamed or trashed in Neon since, or one never synced: make a page of it? Its `pageId` is
+   * `note:` and its path then, a key alone.
+   */
+  | { kind: "unmatched"; pageId: string; path: string; title: string };
 
 /** A conflict a sync found, kept until the person dismisses it or deletes its copy. */
 export type StoredConflict = SyncConflict & {
@@ -135,6 +141,12 @@ export interface SyncState {
    * did, instead of becoming a page of its own.
    */
   detached: Array<{ record: PageRecord; path: string }>;
+  /**
+   * Notes a device with no record of the folder found and matched with no page: none becomes a
+   * page unless the person says so, as it may be another device's note of a page Neon renamed,
+   * moved or trashed since.
+   */
+  unmatched: string[];
   /** The conflicts found and not yet dismissed, oldest first. */
   conflicts: StoredConflict[];
 }
@@ -154,6 +166,7 @@ export function emptyState(server: string, person: string, root: string): SyncSt
     ask: [],
     unlinked: [],
     detached: [],
+    unmatched: [],
     conflicts: [],
   };
 }

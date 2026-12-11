@@ -572,6 +572,14 @@ export class SyncEngine {
         (entry) => !(entry.kind === item.kind && entry.pageId === item.pageId),
       );
     };
+    if (item.kind === "unmatched") {
+      // Make a page of it, at the next sync, or leave it out of Neon.
+      if (choice === "restore")
+        state.unmatched = state.unmatched.filter((path) => path !== item.path);
+      drop();
+      await this.save();
+      return;
+    }
     if (item.kind !== "moved-out") {
       // The question is about a note that is gone. Once it is back, or its page went another way
       // since, the question is settled, and the next sync takes the note as it finds it: neither

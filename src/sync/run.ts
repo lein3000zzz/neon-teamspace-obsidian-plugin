@@ -35,7 +35,7 @@
 
 import { NeonApiError } from "../api/errors";
 import type { Page, PageMarkdown, Place } from "../api/types";
-import type { Dialect, LineBreaks } from "../codec";
+import { stripBlockIds, type Dialect, type LineBreaks } from "../codec";
 import { fileKind, fileRefs, nameWithExtension } from "./attachments";
 import type { SyncApi, SyncSettings } from "./engine";
 import { sha256 } from "./hash";
@@ -316,6 +316,7 @@ export class Run {
     // An item about a page that no longer syncs, or whose note came back, is settled.
     state.ask = state.ask.filter((item) => {
       if (item.kind === "moved-out") return true;
+      if (item.kind === "unmatched") return state.unmatched.includes(item.path);
       const record = index.page(item.pageId);
       return record !== null && (item.kind !== "missing" || record.path === item.path);
     });
@@ -568,7 +569,9 @@ export class Run {
     const { files } = await walk(vault, this.root);
     const present = new Set(files);
     // A note the person put back settles the question about it.
-    state.ask = state.ask.filter((item) => item.kind === "moved-out" || !present.has(item.path));
+    state.ask = state.ask.filter(
+      (item) => item.kind === "moved-out" || item.kind === "unmatched" || !present.has(item.path),
+    );
     const attachmentFolders = state.workspaces.map((workspace) =>
       joinPath(this.root, workspace.folder, this.ctx.settings.attachments),
     );
@@ -603,6 +606,8 @@ export class Run {
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
     }
     for (const path of unindexed) this.unknown.add(path);
+    // A note left unmatched that is gone, or synced now, is settled.
+    state.unmatched = state.unmatched.filter((path) => unindexed.has(path));
 
     // Folders holding notes without a note of their own get one, to become their page.
     if (this.pushes && !fresh) {
@@ -770,6 +775,11 @@ export class Run {
         index.putFile({ ...file, path: `${to}${file.path.slice(from.length)}` });
     }
     this.moveInflight(from, to, ours);
+    // Notes left unmatched follow too, with their questions.
+    const moved = (path: string): string =>
+      within(path, from) ? `${to}${path.slice(from.length)}` : path;
+    state.unmatched = state.unmatched.map(moved);
+    for (const item of state.ask) if (item.kind === "unmatched") item.path = moved(item.path);
   }
 
   /**
@@ -947,8 +957,6 @@ export class Run {
 
     if (this.pushes && fresh) {
       // A device's first sync takes Neon in and sends nothing: notes Neon does not know wait.
-      for (const path of this.unknown)
-        if (within(path, joinPath(this.root, workspace.folder))) this.result.waiting.push(path);
     } else if (this.pushes) {
       await this.createPages(workspace);
       await this.pushPlaces(workspace, placeChanges);
@@ -1106,6 +1114,68 @@ export class Run {
         await vault.trash(path);
         this.result.conflicts.push({ kind: "copy", pageId: id, path, copy, reason: "no-base" });
       }
+    }
+    if (fresh) await this.matchElsewhere(workspace, held);
+  }
+
+  /**
+   * A device with no record of the folder: the notes not where a page goes that hold what a
+   * page does, one Neon renamed or moved since, are taken in where they are, for the layout to
+   * move. A note that could be one of several pages, or a page one of several notes, is not.
+   * The others wait for the person, who says whether to make pages of them: each may be another
+   * device's note of a page Neon renamed, moved or trashed since, or one never synced.
+   */
+  private async matchElsewhere(
+    workspace: WorkspaceRecord,
+    held: ReadonlySet<string>,
+  ): Promise<void> {
+    const { index, state, vault } = this.ctx;
+    const folder = joinPath(this.root, workspace.folder);
+    const left = [...this.unknown].filter((path) => within(path, folder) && this.inScope(path));
+    if (left.length === 0) return;
+    const byBody = new Map<string, string[]>();
+    for (const page of Object.values(workspace.pages)) {
+      if (!syncable(page, workspace) || index.page(page.id) !== null || held.has(page.id)) continue;
+      if (state.unlinked.includes(page.id)) continue;
+      const read = this.read.get(page.id);
+      if (read === undefined) continue;
+      const body = stripBlockIds(read.markdown.replace(/\r\n?/g, "\n")).body;
+      if (body.trim() === "") continue;
+      byBody.set(body, [...(byBody.get(body) ?? []), page.id]);
+    }
+    const texts = new Map<string, string>();
+    const found = new Map<string, string[]>();
+    for (const path of left) {
+      const text = await vault.read(path);
+      if (text === null) continue;
+      texts.set(path, text);
+      const ids = (byBody.get(pushNote(this.codec, text, null, path, "")) ?? []).filter((id) => {
+        const markdown = this.read.get(id)!.markdown;
+        return sameAsBase(pushNote(this.codec, text, markdown, path, id), markdown);
+      });
+      found.set(path, ids);
+    }
+    for (const [path, ids] of found) {
+      if (ids.length !== 1) continue;
+      const id = ids[0]!;
+      if ([...found.values()].filter((other) => other.includes(id)).length !== 1) continue;
+      const remote = workspace.pages[id]!;
+      const page = this.read.get(id)!;
+      const text = texts.get(path)!;
+      const stem = stemOf(path);
+      // Named as the note is: where Neon renamed the page since, the pull renames the note.
+      index.putPage({
+        ...this.newRecord(id, workspace.id, remote, path, page, await sha256(text)),
+        title: safeName(remote.title) === stem ? remote.title : stem,
+      });
+      await this.ctx.bases.put(id, page.revision, page.markdown);
+      this.notes.set(id, { kind: "clean", text });
+      this.unknown.delete(path);
+    }
+    for (const path of left) {
+      if (!this.unknown.has(path)) continue;
+      if (!state.unmatched.includes(path)) state.unmatched.push(path);
+      this.ask({ kind: "unmatched", pageId: `note:${path}`, path, title: stemOf(path) });
     }
   }
 
@@ -1513,6 +1583,8 @@ export class Run {
         this.result.waiting.push(path);
         continue;
       }
+      // A note matched with no page by a device with no record of it waits for the person.
+      if (state.unmatched.includes(path)) continue;
       this.ctx.progress({ phase: "push", done: 0, total: paths.length, path });
       const place = this.placeOf(path, null);
       if (place === null || place.parent === null) {
@@ -2163,14 +2235,15 @@ export class Run {
       });
     }
     for (const item of state.ask) {
-      if (asked.has(item.pageId)) continue;
+      if (asked.has(item.pageId) || item.kind === "unmatched") continue;
       changes.push({
         path: item.path,
         pageId: item.pageId,
         kinds: [item.kind === "moved-out" ? "moved-out" : "missing"],
       });
     }
-    for (const path of this.unknown) changes.push({ path, pageId: null, kinds: ["created"] });
+    for (const path of this.unknown)
+      if (!state.unmatched.includes(path)) changes.push({ path, pageId: null, kinds: ["created"] });
     return changes.sort(byPath);
   }
 
