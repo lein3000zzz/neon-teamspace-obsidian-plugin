@@ -3,7 +3,7 @@ import { describe, expect, it } from "vitest";
 import { NeonApiError } from "../../src/api/errors";
 import { bytesOf, textOf } from "../../src/api/http";
 import { FakeNeon } from "../fixtures/neon";
-import { harness } from "../fixtures/sync";
+import { harness, settle } from "../fixtures/sync";
 import { MemoryVault } from "../fixtures/vault";
 
 const GENERAL = "Neon/Acme/General";
@@ -333,6 +333,53 @@ describe("a device whose index is gone", () => {
     expect(await second.engine.askList()).toEqual([]);
   });
 });
+
+describe("the vault's events", () => {
+  it("are saved once a burst of them ends, a folder's moves together", async () => {
+    const h = harness();
+    const top = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Top", "t");
+    for (const title of ["A", "B", "C", "D", "E"])
+      h.neon.addPage(h.workspace, { parent_id: top }, title, title);
+    await h.engine.sync();
+    const saves = (): number => (h.files.texts.size === 0 ? 0 : savesOf(h));
+    const before = saves();
+    // Obsidian tells of the folder, then of each file in it.
+    h.engine.noteRenamed(`${GENERAL}/Top`, `${GENERAL}/Renamed`);
+    for (const title of ["A", "B", "C", "D", "E"])
+      h.engine.noteRenamed(`${GENERAL}/Top/${title}.md`, `${GENERAL}/Renamed/${title}.md`);
+    await settle();
+    expect(saves()).toBe(before);
+
+    h.timers.advance(1_000);
+    await settle();
+    expect(saves()).toBe(before + 1);
+  });
+
+  it("waiting to be saved are saved as the plugin stops", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "One", "x");
+    await h.engine.sync();
+    // Renamed in place, with a new text: only the event tells it was a rename.
+    await h.vault.rename(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await h.vault.write(`${GENERAL}/Two.md`, "x, and more\n");
+    h.engine.noteRenamed(`${GENERAL}/One.md`, `${GENERAL}/Two.md`);
+    await settle();
+
+    h.restart();
+    await settle();
+
+    expect((await h.engine.localChanges()).changes).toEqual([
+      expect.objectContaining({ kinds: ["changed", "renamed"] }),
+    ]);
+  });
+});
+
+/** How many times the state was saved: its sequence number. */
+function savesOf(h: ReturnType<typeof harness>): number {
+  return Math.max(
+    ...[...h.files.texts.values()].map((text) => (JSON.parse(text) as { seq: number }).seq),
+  );
+}
 
 describe("the state between starts", () => {
   it("keeps the index across a restart, so nothing is pulled again", async () => {

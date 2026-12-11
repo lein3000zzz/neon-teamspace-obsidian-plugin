@@ -127,6 +127,24 @@ const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
   "openNote",
 ];
 
+/** How long after the last of a burst of vault events their save waits. */
+const EVENT_SAVE_DELAY = 1_000;
+
+/** What tells a list of events changed: their number, those confirmed or many, and the last. */
+function eventsMark(events: readonly LocalEvent[]): string {
+  let confirmed = 0;
+  let many = 0;
+  for (const event of events) {
+    if (event.kind !== "delete") continue;
+    if (event.confirmed) confirmed += 1;
+    if (event.many === true) many += 1;
+  }
+  const last = events[events.length - 1];
+  const tail =
+    last === undefined ? "" : last.kind === "rename" ? `${last.from}>${last.to}` : last.path;
+  return `${events.length} ${confirmed} ${many} ${last?.at ?? 0} ${tail}`;
+}
+
 /** The minute in which more than `MASS_DELETE` deletes ask first. */
 const MASS_WINDOW = 60_000;
 
@@ -149,6 +167,8 @@ export class SyncEngine {
   private running: Promise<SyncResult> | null = null;
   private saving: Promise<void> = Promise.resolve();
   private readonly timers = new Map<string, number>();
+  /** The save armed for the events written down, which a burst of them shares. */
+  private eventSave: number | null = null;
   /** Whether the plugin unloaded: nothing runs or is written from then on. */
   private stopped = false;
   /** When the deletes of the last minute were made, to tell many at once. */
@@ -233,6 +253,7 @@ export class SyncEngine {
   }
 
   private async runSync(mode: SyncMode, chosen: readonly string[] | null): Promise<SyncResult> {
+    this.flushEvents();
     const settings = this.options.settings();
     const result = emptyResult(mode);
     const stop = (message: string): SyncResult => {
@@ -555,9 +576,27 @@ export class SyncEngine {
     // A device that does not sync keeps no record of the vault's changes.
     if (!this.options.settings().syncs) return;
     await this.load();
-    const before = JSON.stringify(this.state!.events);
+    const before = eventsMark(this.state!.events);
     await change();
-    if (JSON.stringify(this.state!.events) !== before) await this.save();
+    // A folder moved tells of each file in it: the events are saved once they stop coming.
+    if (eventsMark(this.state!.events) !== before) this.saveSoon();
+  }
+
+  /** Saves the state a moment after the last of a burst of events. */
+  private saveSoon(): void {
+    if (this.eventSave !== null) return;
+    this.eventSave = this.options.timers.setTimeout(() => {
+      this.eventSave = null;
+      void this.save();
+    }, EVENT_SAVE_DELAY);
+  }
+
+  /** Saves the events waiting to be saved now. */
+  private flushEvents(): void {
+    if (this.eventSave === null) return;
+    this.options.timers.clearTimeout(this.eventSave);
+    this.eventSave = null;
+    void this.save();
   }
 
   /** Confirms the deletes of a page's note once the grace passes. */
@@ -599,6 +638,10 @@ export class SyncEngine {
 
   /** Stops the timers, as the plugin unloads. A delete not yet confirmed asks at the next sync. */
   stop(): void {
+    // Events waiting to be saved are, but never the middle of a sync.
+    if (this.running === null) this.flushEvents();
+    else if (this.eventSave !== null) this.options.timers.clearTimeout(this.eventSave);
+    this.eventSave = null;
     this.stopped = true;
     for (const id of this.timers.values()) this.options.timers.clearTimeout(id);
     this.timers.clear();
