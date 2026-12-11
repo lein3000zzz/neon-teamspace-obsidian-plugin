@@ -37,8 +37,11 @@ export interface VaultAdapter {
    */
   write(path: string, text: string, expected?: string | null): Promise<boolean>;
   readBinary(path: string): Promise<ArrayBuffer | null>;
-  /** A file's size in bytes, without reading it, or null when no file is at the path. */
-  size(path: string): Promise<number | null>;
+  /**
+   * A file's size in bytes and when it last changed, without reading it, or null when no file
+   * is at the path.
+   */
+  stat(path: string): Promise<{ size: number; mtime: number } | null>;
   writeBinary(path: string, bytes: ArrayBuffer): Promise<void>;
   exists(path: string): Promise<boolean>;
   /** The files and folders right inside a folder, or null when it does not exist. */

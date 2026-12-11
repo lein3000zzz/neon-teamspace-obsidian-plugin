@@ -83,8 +83,10 @@ function messageOf(error: unknown): string {
 export class SyncController {
   state: PanelState = initialState();
   private readonly listeners = new Set<(change: Change) => void>();
-  /** How many open panels look at the vault. */
-  private panels = 0;
+  /** The open panels, each with whether it is shown now. */
+  private readonly panels = new Set<{ shown: () => boolean }>();
+  /** Whether the vault changed while no panel was shown, for a look once one is. */
+  private stale = false;
   /** The look at the vault running now, and whether another was asked for meanwhile. */
   private looking: Promise<void> | null = null;
   private lookAgain = false;
@@ -106,22 +108,46 @@ export class SyncController {
    * A panel opens: it hears every change, and the vault is looked at while it is open. The
    * function given back closes it.
    */
-  attach(listener: (change: Change) => void): () => void {
+  attach(listener: (change: Change) => void, shown: () => boolean = () => true): () => void {
     const unsubscribe = this.subscribe(listener);
-    this.panels += 1;
+    const panel = { shown };
+    this.panels.add(panel);
     void this.refresh(true);
     let attached = true;
     return () => {
       if (!attached) return;
       attached = false;
-      this.panels -= 1;
+      this.panels.delete(panel);
       unsubscribe();
     };
   }
 
-  /** Whether a panel is open. */
+  /** Whether a panel is open, shown or behind another tab. */
   get open(): boolean {
-    return this.panels > 0;
+    return this.panels.size > 0;
+  }
+
+  /** Whether a panel is shown now. */
+  get shown(): boolean {
+    return [...this.panels].some((panel) => panel.shown());
+  }
+
+  /**
+   * The vault changed: whether to look at it, as a panel shows its changes now. With none shown,
+   * the look waits for one to be.
+   */
+  vaultChanged(): boolean {
+    if (!this.open) return false;
+    if (this.shown) return true;
+    this.stale = true;
+    return false;
+  }
+
+  /** A panel may have come into view: it looks at the vault if it changed meanwhile. */
+  revealed(): void {
+    if (!this.stale || !this.shown) return;
+    this.stale = false;
+    void this.look();
   }
 
   private set(patch: Partial<PanelState>, change: Change = "all"): void {

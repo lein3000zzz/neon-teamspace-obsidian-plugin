@@ -40,8 +40,9 @@ export class ObsidianVault implements VaultAdapter {
     return file === null ? null : this.app.vault.readBinary(file);
   }
 
-  size(path: string): Promise<number | null> {
-    return Promise.resolve(this.file(path)?.stat.size ?? null);
+  stat(path: string): Promise<{ size: number; mtime: number } | null> {
+    const file = this.file(path);
+    return Promise.resolve(file === null ? null : { size: file.stat.size, mtime: file.stat.mtime });
   }
 
   async writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {

@@ -25,7 +25,7 @@ import {
   type SyncProgress,
   type SyncResult,
 } from "./result";
-import { MASS_DELETE, Run } from "./run";
+import { MASS_DELETE, Run, type LookEntry } from "./run";
 import {
   emptyState,
   keepConflicts,
@@ -167,6 +167,8 @@ export class SyncEngine {
   private running: Promise<SyncResult> | null = null;
   private saving: Promise<void> = Promise.resolve();
   private readonly timers = new Map<string, number>();
+  /** What the last look at the vault found of each note, to read again only what changed. */
+  private readonly looks = new Map<string, LookEntry>();
   /** The save armed for the events written down, which a burst of them shares. */
   private eventSave: number | null = null;
   /** Whether the plugin unloaded: nothing runs or is written from then on. */
@@ -334,6 +336,8 @@ export class SyncEngine {
       throw error;
     }
     if (this.stopped) return stop(new SyncStopped().message);
+    // The notes are as this sync left them: the next look reads them again.
+    this.looks.clear();
     state.dialect = dialect;
     state.conflicts = keepConflicts(state.conflicts, done.conflicts, this.now());
     await this.save();
@@ -363,6 +367,7 @@ export class SyncEngine {
       progress: () => undefined,
       save: () => Promise.resolve(),
       scope: null,
+      looks: this.looks,
     });
   }
 

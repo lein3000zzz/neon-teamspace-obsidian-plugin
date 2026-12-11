@@ -88,6 +88,31 @@ describe("the panel's controller", () => {
     expect(ui.open).toBe(false);
   });
 
+  it("looks at the vault once a panel behind another tab is shown, not before", async () => {
+    const { h, ui } = await setup();
+    let shown = false;
+    ui.attach(
+      () => undefined,
+      () => shown,
+    );
+    await vi.waitFor(() => expect(ui.state.local).not.toBeNull());
+    await h.vault.write(`${GENERAL}/Alpha.md`, "Alpha's text\n\nMore\n");
+
+    expect(ui.vaultChanged()).toBe(false);
+    ui.revealed();
+    await Promise.resolve();
+    expect(ui.state.local?.changes).toEqual([]);
+
+    shown = true;
+    ui.revealed();
+    await vi.waitFor(() =>
+      expect(ui.state.local?.changes).toEqual([
+        expect.objectContaining({ path: `${GENERAL}/Alpha.md`, kinds: ["changed"] }),
+      ]),
+    );
+    expect(ui.vaultChanged()).toBe(true);
+  });
+
   it("looks again after a sync, and checks Neon again when it had", async () => {
     const { h, a, ui } = await setup();
     const close = ui.attach(() => undefined);

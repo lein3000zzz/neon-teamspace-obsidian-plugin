@@ -76,7 +76,11 @@ export class MemoryVault implements VaultAdapter {
       .sort();
   }
 
+  /** The notes read through `read`, in order. */
+  readonly reads: string[] = [];
+
   read(path: string): Promise<string | null> {
+    this.reads.push(path);
     return Promise.resolve(this.text(path));
   }
 
@@ -99,13 +103,31 @@ export class MemoryVault implements VaultAdapter {
   /** The paths whose bytes were read, in order. */
   readonly binaryReads: string[] = [];
 
-  size(path: string): Promise<number | null> {
+  /** When each file last changed, by a counter: a change gives it a new one. */
+  private readonly changed = new Map<string, number>();
+  private clock = 0;
+
+  private touch(path: string): void {
+    this.clock += 1;
+    this.changed.set(path, this.clock);
+  }
+
+  stat(path: string): Promise<{ size: number; mtime: number } | null> {
     const file = this.files.get(path);
     if (file === undefined) return Promise.resolve(null);
-    return Promise.resolve(
-      typeof file === "string" ? new TextEncoder().encode(file).byteLength : file.byteLength,
-    );
+    // A file set without the vault, as a test does, counts as changed: its text is compared.
+    const size =
+      typeof file === "string" ? new TextEncoder().encode(file).byteLength : file.byteLength;
+    const mtime = this.changed.get(path);
+    if (mtime === undefined || this.known.get(path) !== file) {
+      this.touch(path);
+      this.known.set(path, file);
+    }
+    return Promise.resolve({ size, mtime: this.changed.get(path)! });
   }
+
+  /** The content each file had when its time was last given, to tell a change made directly. */
+  private readonly known = new Map<string, string | ArrayBuffer>();
 
   writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {
     this.beforeChange?.("write", path);

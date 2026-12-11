@@ -105,13 +105,26 @@ export interface RunContext {
   save: () => Promise<void>;
   /** The notes and folders to sync, or null for everything. */
   scope: readonly string[] | null;
+  /** For a look at the vault: what the last look found, by page, to read again only what changed. */
+  looks?: Map<string, LookEntry>;
+}
+
+/** What a look at the vault found of a note, kept for the next look while the note stays. */
+export interface LookEntry {
+  path: string;
+  size: number;
+  mtime: number;
+  /** The record's stamp and revision it was compared with. */
+  stamp: string;
+  revision: string;
+  note: NoteState;
 }
 
 /** A create written down before it is sent. */
 type CreateRequest = Extract<Inflight, { kind: "create" }>;
 
 /** How a synced note stands against its base. */
-type NoteState =
+export type NoteState =
   | { kind: "clean"; text: string }
   | { kind: "dirty"; text: string }
   /** It holds an older text the sync wrote: a backup or a stale editor brought it back. */
@@ -657,12 +670,41 @@ export class Run {
       }
     }
 
-    // How each synced note stands against its base.
+    // How each synced note stands against its base. A look reads again only the notes changed
+    // since the last look, and those open in an editor.
+    const looks = this.ctx.looks;
     for (const record of index.pages()) {
       if (!present.has(record.path)) continue;
-      const text = await this.readNote(record.path);
-      if (text === null) continue;
-      const note = await this.classify(record, text);
+      const stat =
+        looks === undefined || vault.openNote(record.path) !== null
+          ? null
+          : await vault.stat(record.path);
+      const seen = stat === null ? undefined : looks?.get(record.id);
+      let note: NoteState;
+      if (
+        seen !== undefined &&
+        stat !== null &&
+        seen.path === record.path &&
+        seen.size === stat.size &&
+        seen.mtime === stat.mtime &&
+        seen.stamp === record.stamp &&
+        seen.revision === record.revision
+      ) {
+        note = seen.note;
+      } else {
+        const text = await this.readNote(record.path);
+        if (text === null) continue;
+        note = await this.classify(record, text);
+        if (stat !== null)
+          looks?.set(record.id, {
+            path: record.path,
+            size: stat.size,
+            mtime: stat.mtime,
+            stamp: record.stamp,
+            revision: record.revision,
+            note,
+          });
+      }
       // A file whose upload went without an answer is sent again, with its key, by a merge.
       const uploading = state.inflight.some(
         (entry) => entry.kind === "upload" && entry.pageId === record.id,
@@ -1530,7 +1572,7 @@ export class Run {
             break;
           }
           // A file of another size is another file: it is not read.
-          if (info?.size != null && (await vault.size(candidate)) !== info.size) continue;
+          if (info?.size != null && (await vault.stat(candidate))?.size !== info.size) continue;
           const existing = await vault.readBinary(candidate);
           if (existing !== null && (await sha256(existing)) === digest) {
             path = candidate;
@@ -2121,7 +2163,7 @@ export class Run {
     for (const path of paths) {
       const name = nameOf(path);
       // Too large for this device, or for Neon at this size before: not read.
-      const length = await vault.size(path);
+      const length = (await vault.stat(path))?.size ?? null;
       if (length === null) continue;
       if (maxFileBytes !== undefined && length > maxFileBytes) {
         this.error(

@@ -234,3 +234,20 @@ describe("the ask list", () => {
     expect(h.neon.pages.get(a)!.trashed).toBe(false);
   });
 });
+
+describe("looks at the vault, one after another", () => {
+  it("read again only the notes changed since the last look", async () => {
+    const h = harness();
+    for (const title of ["One", "Two", "Three", "Four", "Five"])
+      h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, title, `${title}'s text`);
+    await h.engine.sync();
+    await h.engine.localChanges();
+    await h.vault.write("Neon/Acme/General/Two.md", "Two's text\n\nMore\n");
+    const reads = h.vault.reads.length;
+
+    const { changes } = await h.engine.localChanges();
+
+    expect(h.vault.reads.slice(reads)).toEqual(["Neon/Acme/General/Two.md"]);
+    expect(changes).toEqual([expect.objectContaining({ kinds: ["changed"] })]);
+  });
+});

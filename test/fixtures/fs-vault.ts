@@ -79,10 +79,11 @@ export class FsVault implements VaultAdapter {
     );
   }
 
-  size(path: string): Promise<number | null> {
+  stat(path: string): Promise<{ size: number; mtime: number } | null> {
     const full = this.full(path);
     if (!existsSync(full) || !statSync(full).isFile()) return Promise.resolve(null);
-    return Promise.resolve(statSync(full).size);
+    const stat = statSync(full);
+    return Promise.resolve({ size: stat.size, mtime: stat.mtimeMs });
   }
 
   writeBinary(path: string, bytes: ArrayBuffer): Promise<void> {

@@ -43,11 +43,15 @@ export class NeonPanelView extends ItemView {
   }
 
   override onOpen(): Promise<void> {
-    this.detach = this.controller.attach((change) => {
-      if (change === "progress" && this.status !== null)
-        renderStatus(this.status, this.controller.state, this.now());
-      else this.draw();
-    });
+    this.detach = this.controller.attach(
+      (change) => {
+        if (change === "progress" && this.status !== null)
+          renderStatus(this.status, this.controller.state, this.now());
+        else this.draw();
+      },
+      // A panel in a sidebar tab behind another one, or in a collapsed sidebar, is not shown.
+      () => this.containerEl.isShown(),
+    );
     this.draw();
     return Promise.resolve();
   }

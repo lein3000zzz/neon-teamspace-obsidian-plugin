@@ -126,8 +126,11 @@ export default class NeonTeamspacePlugin extends Plugin {
     this.register(() => look.cancel());
     const changed = (...paths: string[]): void => {
       const root = this.store.settings.rootFolder;
-      if (ui.open && paths.some((path) => within(path, root))) look();
+      if (paths.some((path) => within(path, root)) && ui.vaultChanged()) look();
     };
+    // A panel behind another tab looks at the vault once it is shown.
+    this.registerEvent(this.app.workspace.on("layout-change", () => ui.revealed()));
+    this.registerEvent(this.app.workspace.on("active-leaf-change", () => ui.revealed()));
 
     // After the layout is ready: the vault tells of every file as created while it loads.
     this.app.workspace.onLayoutReady(() => {

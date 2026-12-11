@@ -37,8 +37,14 @@ export class FakeElement {
   private ownText = "";
   private readonly listeners = new Map<string, Array<(event: FakeEvent) => void>>();
   disabled = false;
+  /** Whether it is hidden, as a sidebar tab behind another is. */
+  hidden = false;
   /** The icon `setIcon` put in it. */
   icon: string | null = null;
+
+  isShown(): boolean {
+    return !this.hidden;
+  }
 
   constructor(
     readonly tagName: string,
