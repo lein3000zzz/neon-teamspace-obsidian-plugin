@@ -31,7 +31,9 @@
   margin: 0;
 }
 
-.neon-teamspace-section-toggle {
+/* Over Obsidian's `button:not(.clickable-icon)`, which gives every button a background and a
+   shadow: these are rows and headings, not buttons to look at. */
+.neon-teamspace-panel button.neon-teamspace-section-toggle {
   display: flex;
   align-items: center;
   gap: var(--size-4-1);
@@ -49,7 +51,7 @@
   height: auto;
 }
 
-.neon-teamspace-section-toggle:hover {
+.neon-teamspace-panel button.neon-teamspace-section-toggle:hover {
   background: var(--background-modifier-hover);
 }
 
@@ -107,9 +109,6 @@
   gap: 0 var(--size-4-1);
   min-width: 0;
   padding: var(--size-2-1) var(--size-4-1);
-  background: transparent;
-  box-shadow: none;
-  border: none;
   color: var(--text-normal);
   font-size: var(--font-ui-small);
   text-align: start;
@@ -117,13 +116,17 @@
   height: auto;
 }
 
-button.neon-teamspace-row-main {
+/* Over Obsidian's `button:not(.clickable-icon)`, as the section headings. */
+.neon-teamspace-panel button.neon-teamspace-row-main {
+  background: transparent;
+  box-shadow: none;
+  border: none;
   cursor: var(--cursor);
 }
 
 /* The buttons above drop Obsidian's shadow, which is also its focus ring: keep the ring. */
-.neon-teamspace-section-toggle:focus-visible,
-.neon-teamspace-row-main:focus-visible {
+.neon-teamspace-panel button.neon-teamspace-section-toggle:focus-visible,
+.neon-teamspace-panel button.neon-teamspace-row-main:focus-visible {
   box-shadow: 0 0 0 2px var(--background-modifier-border-focus);
 }
 

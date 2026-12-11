@@ -235,7 +235,7 @@ describe("the Neon panel", function () {
     await theme("light");
   });
 
-  it("bug: its rows and section headings keep Obsidian's button background and shadow, which styles.css drops", async function () {
+  it("draws its rows and section headings without Obsidian's button background and shadow", async function () {
     await openPanel();
     await until(
       () =>

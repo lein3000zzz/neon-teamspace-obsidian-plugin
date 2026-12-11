@@ -29,4 +29,20 @@ describe("the panel's styles", () => {
   it("use none but Obsidian's colours", () => {
     expect(css).not.toMatch(/#[0-9a-f]{3,8}\b|rgba?\(|hsla?\(|oklch\(/i);
   });
+
+  it("drop Obsidian's button look from the panel's rows and headings, over its own rule", () => {
+    // Obsidian styles `button:not(.clickable-icon)`, one class and one element: a rule that
+    // drops that look needs more than one class to win.
+    for (const cls of ["neon-teamspace-row-main", "neon-teamspace-section-toggle"]) {
+      const plain = rules().filter(
+        (rule) =>
+          rule.selectors.split(",").some((selector) => selector.trim().endsWith(`.${cls}`)) &&
+          /background:\s*transparent/.test(rule.body),
+      );
+      expect(plain.length, cls).toBeGreaterThan(0);
+      for (const rule of plain)
+        for (const selector of rule.selectors.split(","))
+          expect(selector.trim(), cls).toBe(`.neon-teamspace-panel button.${cls}`);
+    }
+  });
 });
