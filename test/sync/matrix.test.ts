@@ -280,9 +280,17 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
         expect(world.placed.has(conflict.pageId), `seed ${seed_}: ${conflict.path}`).toBe(true);
     }
   };
-  // The person answers every question by keeping the page, bringing its note back.
+  // The person answers a question about a note they deleted or moved by keeping the page and
+  // bringing the note back. One gone without a delete may be a note renamed while Obsidian was
+  // closed whose text another note holds too: its page is trashed, and the note, if any, made a
+  // page anew.
   const answer = async (result: SyncResult): Promise<void> => {
-    for (const item of result.ask) await h.engine.resolve(item, "restore");
+    for (const item of result.ask) {
+      const trash = item.kind === "missing";
+      if (trash)
+        for (const id of [item.pageId, ...descendants(world, item.pageId)]) world.doomed.add(id);
+      await h.engine.resolve(item, trash ? "trash" : "restore");
+    }
   };
 
   for (let step = 0; step < Number(process.env.STEPS ?? 6); step += 1) {
@@ -331,7 +339,10 @@ async function run(seed_: number, log?: (line: string) => void): Promise<void> {
     );
     created += result.pushed.filter((change) => change.kind === "created").length;
     checkRenames(result);
-    world.placed.clear();
+    // A page Neon renamed or moved stays so while no note has it yet, as one made by a create
+    // whose answer was lost.
+    const index = (h.engine as unknown as { index: MemoryIndex }).index;
+    for (const id of [...world.placed]) if (index.page(id) !== null) world.placed.delete(id);
     await answer(result);
     seed(world);
   }
