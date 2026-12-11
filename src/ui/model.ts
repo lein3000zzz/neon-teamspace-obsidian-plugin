@@ -150,8 +150,10 @@ export function localDetail(change: LocalChange): string | null {
   if (change.kinds.includes("deleted")) {
     if (change.asks === "sub-pages")
       return "Deleted. Its page has sub-pages, so the sync asks before trashing anything in Neon.";
+    if (change.asks === "folder")
+      return "Deleted with its folder. The sync asks about each note before trashing anything in Neon.";
     if (change.asks === "many")
-      return "Deleted with more than three others at once. The sync asks about each before trashing anything in Neon.";
+      return "One of more than three notes deleted at once. The sync asks about each before trashing anything in Neon.";
     return "Deleted. The next sync trashes its page in Neon. To keep the page, put the note back before you sync.";
   }
   if (change.kinds.includes("missing"))
@@ -198,17 +200,24 @@ export function conflictText(conflict: StoredConflict): string {
   }
 }
 
+/** What trashing a page with sub-pages does too, for a question that offers it. */
+function subPagesText(item: AskItem): string {
+  if (item.kind === "unmatched" || (item.subPages ?? 0) === 0) return "";
+  const n = item.subPages!;
+  return ` Its page has ${n === 1 ? "a sub-page" : `${n} sub-pages`} in Neon, which trashing it trashes too, with their notes here.`;
+}
+
 /** The question an item of the ask list asks. */
 export function askText(item: AskItem): string {
   switch (item.kind) {
     case "missing":
-      return "The note is gone, without a delete Obsidian saw. Trash the page in Neon, bring the note back, or stop syncing it?";
+      return `The note is gone, without a delete Obsidian saw.${subPagesText(item)} Trash the page in Neon, bring the note back, or stop syncing it?`;
     case "deleted-parent":
-      return "You deleted the note, and its page has sub-pages, which trashing it would trash too.";
+      return `You deleted the note.${subPagesText(item) || " Its page has sub-pages in Neon, which trashing it trashes too, with their notes here."}`;
     case "deleted":
-      return "You deleted this note with more than three others at once, as a folder's. Trash its page in Neon, for everyone, bring the note back, or stop syncing it?";
+      return `${item.why === "folder" ? "You deleted this note with its folder." : "You deleted more than three notes at once, this one among them."}${subPagesText(item)} Trash its page in Neon, for everyone, bring the note back, or stop syncing it?`;
     case "moved-out":
-      return "You moved this note out of Neon's folder, so it no longer syncs. Bring Neon's copy back into Neon's folder (your moved note stays yours), leave the page in Neon, or trash it?";
+      return `You moved this note out of Neon's folder, so it no longer syncs.${subPagesText(item)} Bring Neon's copy back into Neon's folder (your moved note stays yours), leave the page in Neon, or trash it?`;
     case "unmatched":
       return "This device had no record of this note, and no page in Neon holds what it does. It may be a note of a page renamed, moved or trashed in Neon since, or one never synced. Make a page of it?";
   }
@@ -216,30 +225,24 @@ export function askText(item: AskItem): string {
 
 /** The three answers to an item of the ask list, the one that trashes last. */
 export function askChoices(item: AskItem): Array<{ choice: AskChoice; label: string }> {
+  const trash =
+    item.kind === "deleted-parent" || (item.kind !== "unmatched" && (item.subPages ?? 0) > 0)
+      ? "Trash with sub-pages"
+      : "Trash in Neon";
   switch (item.kind) {
     case "missing":
-      return [
-        { choice: "restore", label: "Restore the note" },
-        { choice: "unlink", label: "Stop syncing" },
-        { choice: "trash", label: "Trash in Neon" },
-      ];
     case "deleted-parent":
-      return [
-        { choice: "restore", label: "Restore the note" },
-        { choice: "unlink", label: "Stop syncing" },
-        { choice: "trash", label: "Trash with sub-pages" },
-      ];
     case "deleted":
       return [
         { choice: "restore", label: "Restore the note" },
         { choice: "unlink", label: "Stop syncing" },
-        { choice: "trash", label: "Trash in Neon" },
+        { choice: "trash", label: trash },
       ];
     case "moved-out":
       return [
         { choice: "keep", label: "Leave the page in Neon" },
         { choice: "restore", label: "Bring Neon's copy back" },
-        { choice: "trash", label: "Trash in Neon" },
+        { choice: "trash", label: trash },
       ];
     case "unmatched":
       return [

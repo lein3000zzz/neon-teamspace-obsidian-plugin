@@ -33,10 +33,10 @@ export interface LocalChange {
   /** For a delete still within its grace, which an undo cancels. */
   pending?: boolean;
   /**
-   * For a delete the next sync asks about before it trashes anything: one of many at once, or
-   * one of a page with sub-pages.
+   * For a delete the next sync asks about before it trashes anything: one of many at once, one
+   * deleted with its folder, or one of a page with sub-pages.
    */
-  asks?: "many" | "sub-pages";
+  asks?: "many" | "folder" | "sub-pages";
 }
 
 /** The vault's changes, as the next sync would find them. */

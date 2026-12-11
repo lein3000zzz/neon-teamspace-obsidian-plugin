@@ -393,7 +393,14 @@ export function recorded(): Promise<Recorded[]> {
 
 /** What the engine keeps to itself: the events it wrote down, and the ones it expects. */
 export function inside(): Promise<{
-  events: Array<{ kind: string; path?: string; from?: string; to?: string; many?: boolean }>;
+  events: Array<{
+    kind: string;
+    path?: string;
+    from?: string;
+    to?: string;
+    many?: boolean;
+    folder?: boolean;
+  }>;
   expected: Array<{ kind: string; path: string; to?: string; folder?: boolean }>;
   ask: Array<{ kind: string; path: string }>;
   lastSync: number | null;
@@ -401,7 +408,14 @@ export function inside(): Promise<{
   return browser.executeObsidian(({ plugins }) => {
     const engine = plugins.neonTeamspace.engine as unknown as {
       state: {
-        events: Array<{ kind: string; path?: string; from?: string; to?: string; many?: boolean }>;
+        events: Array<{
+          kind: string;
+          path?: string;
+          from?: string;
+          to?: string;
+          many?: boolean;
+          folder?: boolean;
+        }>;
         ask: Array<{ kind: string; path: string }>;
         lastSync: number | null;
       } | null;

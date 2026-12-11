@@ -169,6 +169,26 @@ describe("the words of the panel and the status bar", () => {
     expect(askText(item("moved-out"))).toMatch(/your moved note stays yours/);
   });
 
+  it("tell why a deleted note's page waits, and what a trash of a parent takes", () => {
+    expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"], asks: "folder" })).toBe(
+      "Deleted with its folder. The sync asks about each note before trashing anything in Neon.",
+    );
+    expect(localDetail({ path: "a.md", pageId: "p", kinds: ["deleted"], asks: "many" })).toMatch(
+      /^One of more than three notes deleted at once\./,
+    );
+    const deleted = { kind: "deleted" as const, pageId: "p", path: "N/a.md", title: "a" };
+    expect(askText({ ...deleted, why: "many" })).toMatch(
+      /^You deleted more than three notes at once, this one among them\./,
+    );
+    expect(askText({ ...deleted, why: "folder" })).not.toMatch(/folder's|more than three/);
+    expect(askChoices(deleted).map((choice) => choice.label)[2]).toBe("Trash in Neon");
+    expect(askChoices({ ...deleted, subPages: 3 }).map((choice) => choice.label)[2]).toBe(
+      "Trash with sub-pages",
+    );
+    const missing = { kind: "missing" as const, pageId: "p", path: "N/a.md", title: "a" };
+    expect(askText({ ...missing, subPages: 3 })).toMatch(/3 sub-pages in Neon/);
+  });
+
   it("set out the first sync's numbers", () => {
     const plan = {
       notes: 12,

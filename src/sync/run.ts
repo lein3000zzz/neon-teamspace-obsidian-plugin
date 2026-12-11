@@ -351,6 +351,8 @@ export class Run {
       const record = index.page(item.pageId);
       return record !== null && (item.kind !== "missing" || record.path === item.path);
     });
+    // The sub-pages a trash would take with it, as Neon has them now.
+    state.ask = state.ask.map((item) => this.withSubPages(item));
     this.result.ask = [...state.ask];
     this.ctx.progress({ phase: "done", done: 1, total: 1 });
     return this.result;
@@ -388,7 +390,24 @@ export class Run {
   private ask(item: AskItem): void {
     const { state } = this.ctx;
     if (state.ask.some((entry) => entry.pageId === item.pageId)) return;
-    state.ask.push(item);
+    state.ask.push(this.withSubPages(item));
+  }
+
+  /** An item, with how many sub-pages its page has when it has any. */
+  private withSubPages(item: AskItem): AskItem {
+    if (item.kind === "unmatched") return item;
+    const { subPages: _, ...rest } = item;
+    const count = this.subPages(item.pageId);
+    return count > 0 ? { ...rest, subPages: count } : rest;
+  }
+
+  /** How many sub-pages a page has in Neon, as the listings tell, which trashing it trashes. */
+  private subPages(id: string): number {
+    let count = 0;
+    for (const workspace of this.ctx.state.workspaces)
+      for (const page of Object.values(workspace.pages))
+        if (page.parent === `page:${id}` && !page.trashed) count += 1;
+    return count;
   }
 
   /** Sends a request again while Neon answers that it may succeed later. */
@@ -663,15 +682,22 @@ export class Run {
       else if (waiting.has(record.id)) continue;
       else this.ask({ kind: "missing", pageId: record.id, path: record.path, title: record.title });
     }
-    // Many notes deleted at once, as a folder is, trash nothing without asking.
-    const many = events.some(
-      (event) =>
-        event.kind === "delete" && event.many === true && confirmed.has(deleteOf(event) ?? ""),
-    );
-    if (this.toTrash.size > MASS_DELETE || many) {
+    // A folder deleted, or many notes at once, trash nothing without asking: each is asked
+    // about, a page with sub-pages as such.
+    const flagged = (flag: "many" | "folder", id?: string): boolean =>
+      events.some(
+        (event) =>
+          event.kind === "delete" &&
+          event[flag] === true &&
+          (id === undefined ? confirmed.has(deleteOf(event) ?? "") : deleteOf(event) === id) &&
+          confirmed.has(deleteOf(event) ?? ""),
+      );
+    if (this.toTrash.size > MASS_DELETE || flagged("many") || flagged("folder")) {
       for (const id of this.toTrash) {
         const record = index.page(id)!;
-        this.ask({ kind: "deleted", pageId: id, path: record.path, title: record.title });
+        const item = { pageId: id, path: record.path, title: record.title };
+        if (this.subPages(id) > 0) this.ask({ kind: "deleted-parent", ...item });
+        else this.ask({ kind: "deleted", ...item, why: flagged("folder", id) ? "folder" : "many" });
       }
       this.toTrash.clear();
     }
@@ -2399,28 +2425,25 @@ export class Run {
         ...(placed ? { from: record.syncedPath } : {}),
       });
     }
-    // Deletes a pull leaves for the next push: those in their grace, and those past it. Many at
-    // once ask first.
+    // Deletes a pull leaves for the next push: those in their grace, and those past it. A page
+    // with sub-pages, a folder's notes, and more than three past their grace, or within a minute,
+    // ask first, as the sync would.
     const deletes = state.events.filter((event) => event.kind === "delete");
-    const many = deletes.length > MASS_DELETE;
-    // A page with sub-pages in Neon asks before it is trashed.
-    const parents = new Set(
-      state.workspaces.flatMap((workspace) =>
-        Object.values(workspace.pages).flatMap((page) =>
-          !page.trashed && page.parent.startsWith("page:") ? [page.parent.slice(5)] : [],
-        ),
-      ),
-    );
+    const confirmedCount = deletes.filter(
+      (event) => event.kind === "delete" && event.confirmed,
+    ).length;
     for (const event of deletes) {
       if (event.kind !== "delete") continue;
       const pageId = event.pageId ?? index.pageAt(event.path)?.id ?? null;
       if (pageId !== null && this.toTrash.has(pageId)) continue;
       const asks =
-        many || event.many === true
-          ? "many"
-          : pageId !== null && parents.has(pageId)
-            ? "sub-pages"
-            : null;
+        pageId !== null && this.subPages(pageId) > 0
+          ? "sub-pages"
+          : event.folder === true
+            ? "folder"
+            : event.many === true || (event.confirmed && confirmedCount > MASS_DELETE)
+              ? "many"
+              : null;
       changes.push({
         path: event.path,
         pageId,
@@ -2438,7 +2461,14 @@ export class Run {
         pageId: item.pageId,
         kinds: [kind],
         ...(kind === "deleted"
-          ? { asks: item.kind === "deleted-parent" ? ("sub-pages" as const) : ("many" as const) }
+          ? {
+              asks:
+                item.kind === "deleted-parent"
+                  ? ("sub-pages" as const)
+                  : item.kind === "deleted" && item.why === "folder"
+                    ? ("folder" as const)
+                    : ("many" as const),
+            }
           : {}),
       });
     }

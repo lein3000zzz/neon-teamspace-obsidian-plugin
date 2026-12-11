@@ -129,8 +129,8 @@ describe("a folder deleted in the file explorer", function () {
       "Not one delete per note.",
     );
     assert.ok(
-      deletes.every((event) => event.many === true),
-      "The deletes are not marked as many.",
+      deletes.every((event) => event.folder === true),
+      "The deletes are not marked as a folder's.",
     );
 
     // The panel tells of each before any sync, and a sync inside the 10 seconds' grace leaves
@@ -147,8 +147,7 @@ describe("a folder deleted in the file explorer", function () {
       ),
     );
     assert.equal(
-      details.filter((detail) => detail.startsWith("Deleted with more than three others at once."))
-        .length,
+      details.filter((detail) => detail.startsWith("Deleted with its folder.")).length,
       4,
       JSON.stringify(details),
     );

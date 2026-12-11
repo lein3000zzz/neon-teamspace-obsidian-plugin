@@ -158,19 +158,21 @@ const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
 /** How often a burst of vault events is saved while it lasts. */
 const EVENT_SAVE_DELAY = 1_000;
 
-/** What tells a list of events changed: their number, those confirmed or many, and the last. */
+/** What tells a list of events changed: their number, those confirmed, many or a folder's, and the last. */
 function eventsMark(events: readonly LocalEvent[]): string {
   let confirmed = 0;
   let many = 0;
+  let folder = 0;
   for (const event of events) {
     if (event.kind !== "delete") continue;
     if (event.confirmed) confirmed += 1;
     if (event.many === true) many += 1;
+    if (event.folder === true) folder += 1;
   }
   const last = events[events.length - 1];
   const tail =
     last === undefined ? "" : last.kind === "rename" ? `${last.from}>${last.to}` : last.path;
-  return `${events.length} ${confirmed} ${many} ${last?.at ?? 0} ${tail}`;
+  return `${events.length} ${confirmed} ${many} ${folder} ${last?.at ?? 0} ${tail}`;
 }
 
 /** Where each synced note is now: its path by page id, and its page by path. */
@@ -211,8 +213,6 @@ export class SyncEngine {
   private eventsWaiting = false;
   /** Whether the plugin unloaded: nothing runs or is written from then on. */
   private stopped = false;
-  /** When the deletes of the last minute were made, to tell many at once. */
-  private recentDeletes: number[] = [];
   private readonly now: () => number;
   private readonly newRef: () => string;
   private readonly sleep: (ms: number) => Promise<void>;
@@ -689,15 +689,31 @@ export class SyncEngine {
         exact !== undefined
           ? [[exact, path] as const]
           : [...paths.byId].filter(([, current]) => within(current, path));
+      // A folder deleted: its notes' deletes, told of before it or after it, ask first.
+      const folder = exact === undefined && !isNote(path);
       for (const [pageId, current] of deleted) {
-        state.events.push({ kind: "delete", path: current, pageId, at: now, confirmed: false });
+        state.events.push({
+          kind: "delete",
+          path: current,
+          pageId,
+          at: now,
+          confirmed: false,
+          ...(folder ? { folder: true } : {}),
+        });
         this.forgetPath(pageId);
-        this.recentDeletes.push(now);
         this.armDelete(pageId);
       }
-      // More than three within a minute, as a folder's: the sync asks about each first.
-      this.recentDeletes = this.recentDeletes.filter((at) => now - at < MASS_WINDOW);
-      if (this.recentDeletes.length > MASS_DELETE) {
+      if (folder) {
+        for (const event of state.events)
+          if (event.kind === "delete" && within(event.path, path) && now - event.at < MASS_WINDOW)
+            event.folder = true;
+      }
+      // More than three within a minute, kept across a restart: the sync asks about each first.
+      state.recentDeletes = [
+        ...(state.recentDeletes ?? []).filter((at) => now - at < MASS_WINDOW),
+        ...deleted.map(() => now),
+      ];
+      if (state.recentDeletes.length > MASS_DELETE) {
         for (const event of state.events)
           if (event.kind === "delete" && now - event.at < MASS_WINDOW) event.many = true;
       }

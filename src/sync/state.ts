@@ -68,8 +68,10 @@ export type LocalEvent =
       pageId?: string;
       at: number;
       confirmed: boolean;
-      /** One of more than three deletes within a minute, as of a folder: it asks first. */
+      /** One of more than three deletes within a minute: it asks first. */
       many?: boolean;
+      /** Deleted with its folder: it asks first, however few the folder held. */
+      folder?: boolean;
     };
 
 /**
@@ -102,16 +104,29 @@ export type Inflight =
       at: number;
     };
 
-/** What the person is asked about a page the sync will not decide alone. */
+/**
+ * What the person is asked about a page the sync will not decide alone. `subPages` counts the
+ * page's sub-pages in Neon as the last listing had them, which trashing it would trash too.
+ */
 export type AskItem =
   /** Its note is gone, without a delete the plugin saw: trash the page, restore the note, or stop syncing it. */
-  | { kind: "missing"; pageId: string; path: string; title: string }
+  | { kind: "missing"; pageId: string; path: string; title: string; subPages?: number }
   /** Its note was deleted, and the page has sub-pages, which trashing it would trash too. */
-  | { kind: "deleted-parent"; pageId: string; path: string; title: string }
-  /** Its note was deleted with more than three others at once, as a folder is: trash them all? */
-  | { kind: "deleted"; pageId: string; path: string; title: string }
+  | { kind: "deleted-parent"; pageId: string; path: string; title: string; subPages?: number }
+  /**
+   * Its note was deleted with its folder, or as one of more than three notes at once: trash its
+   * page? `why` tells which, absent in a state saved before it.
+   */
+  | {
+      kind: "deleted";
+      pageId: string;
+      path: string;
+      title: string;
+      why?: "folder" | "many";
+      subPages?: number;
+    }
   /** Its note was moved out of the root folder, which stops syncing it: trash the page too? */
-  | { kind: "moved-out"; pageId: string; path: string; title: string }
+  | { kind: "moved-out"; pageId: string; path: string; title: string; subPages?: number }
   /**
    * A note a device with no record of the folder found and could match with no page, as one
    * renamed or trashed in Neon since, or one never synced: make a page of it? Its `pageId` is
@@ -161,6 +176,8 @@ export interface SyncState {
   tooLarge: Array<{ path: string; size: number }>;
   /** The conflicts found and not yet dismissed, oldest first. */
   conflicts: StoredConflict[];
+  /** When the notes deleted in the last minute were, to tell more than three at once. */
+  recentDeletes?: number[];
 }
 
 /** An empty state for a server, a person and a root folder. */
