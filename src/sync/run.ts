@@ -1501,6 +1501,8 @@ export class Run {
         parent = local.parent === record.parent ? null : local.parent;
       }
       const remote = workspace.pages[record.id];
+      // The move Neon took, when the rename after it failed.
+      let moved: ParentKey | null = null;
       try {
         if (parent !== null) {
           const target = parent;
@@ -1508,6 +1510,7 @@ export class Run {
             throw new NeonApiError(400, "invalid_input", "A page moves within its workspace only.");
           }
           await this.retry(() => api.movePage(record.id, placeOf(target)));
+          moved = target;
         }
         const title = change.title;
         if (title !== null) await this.retry(() => api.renamePage(record.id, title));
@@ -1525,6 +1528,20 @@ export class Run {
           kind: parent !== null ? "moved" : "renamed",
         });
       } catch (error) {
+        const code = error instanceof NeonApiError ? { code: error.code } : {};
+        if (!refused(error)) {
+          // No answer, or one that may change: the note stays where the person put it, for the
+          // next sync to send again. A move Neon took is not sent twice.
+          if (moved !== null) {
+            index.putPage({ ...record, parent: moved });
+            if (remote !== undefined) workspace.pages[record.id] = { ...remote, parent: moved };
+          }
+          this.error(
+            `Could not send the move of ${record.path}: ${messageOf(error)}. The next sync sends it again.`,
+            { path: record.path, pageId: record.id, ...code },
+          );
+          continue;
+        }
         // Neon refused: the note goes back where it was.
         let back = record.syncedPath;
         if ((await vault.exists(back)) || index.pageAt(back) !== null) back = record.path;
@@ -1535,14 +1552,16 @@ export class Run {
         // Neon's place is the one to compare with from now on; the next sync puts the note there.
         const neons =
           this.pulls && remote !== undefined ? { parent: remote.parent, title: remote.title } : {};
-        index.putPage({ ...record, ...neons, path: back, syncedPath: back });
+        index.putPage({
+          ...record,
+          ...neons,
+          ...(moved === null ? {} : { parent: moved }),
+          path: back,
+          syncedPath: back,
+        });
         this.error(
           `Neon did not take the move of ${record.path}: ${messageOf(error)}. The note is back at ${back}.`,
-          {
-            path: back,
-            pageId: record.id,
-            ...(error instanceof NeonApiError ? { code: error.code } : {}),
-          },
+          { path: back, pageId: record.id, ...code },
         );
       }
     }
@@ -1945,6 +1964,20 @@ export class Run {
       errors: this.result.errors.map((error) => error.message),
     };
   }
+}
+
+/**
+ * Whether Neon refused a request for good, as invalid, forbidden, gone or in conflict, rather
+ * than not answering or answering in a way that may change: a lost answer, a timeout, a rate
+ * limit, an ended sign-in or a server error may have done the work, or may do it when sent
+ * again.
+ */
+export function refused(error: unknown): boolean {
+  if (!(error instanceof NeonApiError)) return false;
+  if (error.code === "client_ref_in_progress") return false;
+  // A request refused for its sign-in was never looked at: it may go through once signed in.
+  if (error.status === 401 || error.status === 408 || error.status === 429) return false;
+  return error.status >= 400 && error.status < 500;
 }
 
 /** The parent a place names. */

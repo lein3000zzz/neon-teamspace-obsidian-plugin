@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { NeonApiError } from "../../src/api/errors";
 import { DELETE_GRACE } from "../../src/sync/engine";
 import { harness, settle } from "../fixtures/sync";
 
@@ -145,6 +146,51 @@ describe("renames and moves made in the vault", () => {
     const again = await h.engine.sync();
     expect(again.errors).toEqual([]);
     expect(again.pushed).toEqual([]);
+  });
+
+  it("keeps a rename Neon did not answer, and sends it again at the next sync", async () => {
+    const { h, a } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Roadmap.md`);
+    h.engine.noteRenamed(`${GENERAL}/Alpha.md`, `${GENERAL}/Roadmap.md`);
+    await settle();
+    for (let i = 0; i < 5; i += 1)
+      h.neon.fault("renamePage", {
+        kind: "error",
+        error: new NeonApiError(0, "unreachable", "Neon did not answer."),
+      });
+
+    const first = await h.engine.sync();
+
+    expect(first.errors).toEqual([expect.objectContaining({ pageId: a })]);
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`, `${GENERAL}/Roadmap.md`]);
+    const second = await h.engine.sync();
+    expect(second.errors).toEqual([]);
+    expect(h.neon.pages.get(a)!.title).toBe("Roadmap");
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Beta.md`, `${GENERAL}/Roadmap.md`]);
+  });
+
+  it("sends only the rename again when Neon took the move before it", async () => {
+    const { h, a, b } = await twoPages();
+    await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha/Beta here.md`);
+    h.engine.noteRenamed(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha/Beta here.md`);
+    await settle();
+    for (let i = 0; i < 5; i += 1)
+      h.neon.fault("renamePage", {
+        kind: "error",
+        error: new NeonApiError(503, "unavailable", "Try again later."),
+      });
+
+    await h.engine.sync();
+    expect(h.neon.pages.get(b)!.parentId).toBe(a);
+    const moves = h.neon.count("movePage");
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    expect(h.neon.count("movePage")).toBe(moves);
+    expect(h.neon.pages.get(b)).toEqual(
+      expect.objectContaining({ title: "Beta here", parentId: a }),
+    );
+    expect(h.vault.notes()).toEqual([`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha/Beta here.md`]);
   });
 
   it("takes Neon's name when both renamed the page", async () => {
