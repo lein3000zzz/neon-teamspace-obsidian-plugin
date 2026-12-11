@@ -13,6 +13,7 @@ import type { NeonClient } from "../api/client";
 import { NeonApiError } from "../api/errors";
 import { DIALECTS, dialectOf, type Dialect, type LineBreaks } from "../codec";
 import { sha256 } from "./hash";
+import { alike } from "./likeness";
 import { MemoryIndex, type BaseStore, type PageRecord } from "./index-store";
 import type { LinkResolver } from "./links";
 import { OwnOps } from "./own-ops";
@@ -155,6 +156,9 @@ const VAULT_CHANGES: ReadonlyArray<keyof VaultAdapter> = [
   "openNote",
 ];
 
+/** How many deleted notes a note made is weighed against, to tell one edited and moved. */
+const ALIKE_AT_MOST = 20;
+
 /** How often a burst of vault events is saved while it lasts. */
 const EVENT_SAVE_DELAY = 1_000;
 
@@ -179,6 +183,8 @@ function eventsMark(events: readonly LocalEvent[]): string {
 interface CurrentPaths {
   byId: Map<string, string>;
   byPath: Map<string, string>;
+  /** The pages whose notes last synced with a text, by its stamp. */
+  byStamp: Map<string, string[]>;
 }
 
 /** The minute in which more than `MASS_DELETE` deletes ask first. */
@@ -560,6 +566,7 @@ export class SyncEngine {
     else if (!(await vault.write(record.path, text, current)))
       throw new Error(`${record.path} changed since. Put your version in by hand.`);
     state.conflicts = state.conflicts.filter((entry) => entry.id !== id);
+    this.paths = null;
     await this.save();
   }
 
@@ -606,8 +613,11 @@ export class SyncEngine {
    */
   private currentPaths(): CurrentPaths {
     if (this.paths !== null) return this.paths;
-    const paths: CurrentPaths = { byId: new Map(), byPath: new Map() };
-    for (const record of this.index.pages()) paths.byId.set(record.id, record.path);
+    const paths: CurrentPaths = { byId: new Map(), byPath: new Map(), byStamp: new Map() };
+    for (const record of this.index.pages()) {
+      paths.byId.set(record.id, record.path);
+      paths.byStamp.set(record.stamp, [...(paths.byStamp.get(record.stamp) ?? []), record.id]);
+    }
     for (const event of this.state!.events) {
       if (event.kind === "rename") {
         for (const [id, path] of paths.byId)
@@ -720,33 +730,91 @@ export class SyncEngine {
     });
   }
 
-  /** The vault made a file: an undo or a recreate of a deleted note cancels its delete. */
+  /**
+   * The vault made a file. A synced note deleted, or gone from where it was, with the same text,
+   * or one deleted moments ago that this reads as edited, moved here from outside Obsidian,
+   * which tells of a delete and a create: the page follows the note. Else a note made where one
+   * was deleted moments ago is that note put back, edited or not, and its delete is cancelled.
+   */
   noteCreated(path: string): void {
     if (this.own.isCreate(path)) return;
     void this.record(async () => {
-      if (this.cancelDelete((event) => event.path === path)) return;
-      if (!isNote(path)) return;
-      // A note deleted elsewhere and made here with the same text: a move from outside Obsidian.
-      const pending = this.state!.events.filter(
-        (event) => event.kind === "delete" && !event.confirmed,
-      );
-      if (pending.length === 0) return;
+      const state = this.state!;
+      const pendingNow = (): Array<Extract<LocalEvent, { kind: "delete" }>> =>
+        state.events.filter(
+          (event): event is Extract<LocalEvent, { kind: "delete" }> =>
+            event.kind === "delete" && !event.confirmed,
+        );
+      const putBack = (): void => {
+        this.cancelDelete((event) => event.path === path);
+      };
+      if (!isNote(path)) return putBack();
+      if (pendingNow().length === 0 && !within(path, this.options.settings().root)) return;
       const text = await this.options.vault.read(path);
-      if (text === null) return;
+      if (text === null) return putBack();
       const stamp = await sha256(text);
-      // Only the one deleted note it can be: an empty note is any empty note but by its name.
-      const matches = pending.filter(
-        (event) =>
-          event.kind === "delete" &&
-          this.deletedRecord(event)?.stamp === stamp &&
-          (text.trim() !== "" || stemOf(event.path) === stemOf(path)),
-      );
-      if (matches.length !== 1) return;
-      const event = matches[0]! as Extract<LocalEvent, { kind: "delete" }>;
-      this.cancelDelete((other) => other === event);
-      this.state!.events.push({ kind: "rename", from: event.path, to: path, at: this.now() });
-      this.paths = null;
+      // As they are now: the delete of a move's other half may have come meanwhile.
+      const pending = pendingNow();
+      const here = pending.filter((event) => event.path === path);
+      const empty = text.trim() === "";
+      const moveFrom = (from: string, event?: Extract<LocalEvent, { kind: "delete" }>): void => {
+        if (event !== undefined) this.cancelDelete((other) => other === event);
+        state.events.push({ kind: "rename", from, to: path, at: this.now() });
+        this.paths = null;
+      };
+      // Another note with this very text: an empty one only by its name.
+      const others = pending.filter((event) => event.path !== path);
+      const same = new Map<string, Extract<LocalEvent, { kind: "delete" }> | undefined>();
+      for (const event of others)
+        if (this.deletedRecord(event)?.stamp === stamp) same.set(event.path, event);
+      for (const from of await this.goneWith(stamp, path))
+        if (!same.has(from)) same.set(from, undefined);
+      const exact = [...same].filter(([from]) => !empty || stemOf(from) === stemOf(path));
+      if (exact.length === 1) return moveFrom(exact[0]![0], exact[0]![1]);
+      // Another deleted note, edited: one alone alike, a few at most weighed.
+      const alikeOthers: Array<Extract<LocalEvent, { kind: "delete" }>> = [];
+      if (!empty && exact.length === 0 && others.length <= ALIKE_AT_MOST) {
+        for (const event of others)
+          if (await this.alikeDeleted(event, text)) alikeOthers.push(event);
+      }
+      if (here.length > 0) {
+        const own = this.deletedRecord(here[0]!);
+        if (
+          alikeOthers.length !== 1 ||
+          own?.stamp === stamp ||
+          (await this.alikeDeleted(here[0]!, text))
+        )
+          return putBack();
+      }
+      if (alikeOthers.length === 1) moveFrom(alikeOthers[0]!.path, alikeOthers[0]);
     });
+  }
+
+  /**
+   * The synced notes, by where they are now, with the text `stamp` names whose file is gone
+   * though no delete was told of yet: the vault tells of a move from outside Obsidian as a
+   * create and a delete, in either order.
+   */
+  private async goneWith(stamp: string, path: string): Promise<string[]> {
+    const paths = this.currentPaths();
+    const found: string[] = [];
+    for (const id of paths.byStamp.get(stamp) ?? []) {
+      const current = paths.byId.get(id);
+      if (current === undefined || current === path) continue;
+      if (!(await this.options.vault.exists(current))) found.push(current);
+    }
+    return found;
+  }
+
+  /** Whether a text reads as the deleted note's, as its base has it, edited. */
+  private async alikeDeleted(
+    event: Extract<LocalEvent, { kind: "delete" }>,
+    text: string,
+  ): Promise<boolean> {
+    const record = this.deletedRecord(event);
+    if (record === null) return false;
+    const base = await this.options.bases.get(record.id, record.revision).catch(() => null);
+    return base !== null && alike(base, text);
   }
 
   private async record(change: () => void | Promise<void>): Promise<void> {

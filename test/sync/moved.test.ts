@@ -125,4 +125,99 @@ describe("a note made just after one was deleted", () => {
     expect(h.neon.pages.get(plan)!.trashed).toBe(false);
     expect(h.neon.pages.get(plan)!.parentId).toBe(h.neon.pageByTitle("Plans")!.id);
   });
+
+  it("is a move of a note renamed onto a note deleted moments before, whichever event comes first", async () => {
+    for (const createFirst of [false, true]) {
+      const h = harness();
+      const alpha = h.neon.addPage(
+        h.workspace,
+        { teamspace_id: h.teamspace },
+        "Alpha",
+        "Alpha's words",
+      );
+      const beta = h.neon.addPage(
+        h.workspace,
+        { teamspace_id: h.teamspace },
+        "Beta",
+        "Beta's own words",
+      );
+      await h.engine.sync();
+      // Obsidian told of the sync's own writes, which it expected.
+      h.engine.own.clear();
+      h.vault.remove(`${GENERAL}/Alpha.md`);
+      h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+      await settle();
+      h.timers.advance(2_000);
+      // Beta.md moved onto Alpha.md outside Obsidian: a delete and a create, in either order.
+      await h.vault.rename(`${GENERAL}/Beta.md`, `${GENERAL}/Alpha.md`);
+      if (createFirst) h.engine.noteCreated(`${GENERAL}/Alpha.md`);
+      h.engine.noteDeleted(`${GENERAL}/Beta.md`);
+      if (!createFirst) h.engine.noteCreated(`${GENERAL}/Alpha.md`);
+      await settle();
+      h.timers.advance(DELETE_GRACE);
+      await settle();
+
+      await h.engine.sync();
+
+      expect(h.neon.textOf(alpha)).toBe("Alpha's words");
+      expect(h.neon.pages.get(alpha)!.trashed).toBe(true);
+      expect(h.neon.pages.get(beta)!.trashed).toBe(false);
+      expect(h.neon.pages.get(beta)!.title).toBe("Alpha");
+      expect(h.neon.count("createPage")).toBe(0);
+    }
+  });
+
+  it("is a move of a note edited and then moved outside Obsidian, whichever event comes first", async () => {
+    for (const createFirst of [false, true]) {
+      const h = harness();
+      const alpha = h.neon.addPage(
+        h.workspace,
+        { teamspace_id: h.teamspace },
+        "Alpha",
+        "The first goal is speed.\n\nThe second goal is calm.",
+      );
+      await h.engine.sync();
+      h.engine.own.clear();
+      await h.vault.write(
+        `${GENERAL}/Alpha.md`,
+        `${h.vault.text(`${GENERAL}/Alpha.md`)!.trimEnd()}\n\nA line not yet synced\n`,
+      );
+      await h.vault.rename(`${GENERAL}/Alpha.md`, `${GENERAL}/Alpha renamed.md`);
+      if (createFirst) h.engine.noteCreated(`${GENERAL}/Alpha renamed.md`);
+      h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+      if (!createFirst) h.engine.noteCreated(`${GENERAL}/Alpha renamed.md`);
+      await settle();
+      h.timers.advance(DELETE_GRACE);
+      await settle();
+
+      const result = await h.engine.sync();
+
+      expect(h.neon.pages.get(alpha)!.trashed).toBe(false);
+      expect(h.neon.pages.get(alpha)!.title).toBe("Alpha renamed");
+      expect(h.neon.textOf(alpha)).toContain("A line not yet synced");
+      expect(h.neon.count("createPage")).toBe(0);
+      expect(result.ask).toEqual([]);
+    }
+  });
+
+  it("is the note put back, edited, where it was deleted moments before", async () => {
+    const h = harness();
+    const alpha = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Alpha", "Words");
+    await h.engine.sync();
+    h.engine.own.clear();
+    const text = `${h.vault.text(`${GENERAL}/Alpha.md`)!.trimEnd()}\n\nMore\n`;
+    h.vault.remove(`${GENERAL}/Alpha.md`);
+    h.engine.noteDeleted(`${GENERAL}/Alpha.md`);
+    await settle();
+    await h.vault.write(`${GENERAL}/Alpha.md`, text);
+    h.engine.noteCreated(`${GENERAL}/Alpha.md`);
+    await settle();
+    h.timers.advance(DELETE_GRACE);
+    await settle();
+
+    await h.engine.sync();
+
+    expect(h.neon.pages.get(alpha)!.trashed).toBe(false);
+    expect(h.neon.textOf(alpha)).toContain("More");
+  });
 });
