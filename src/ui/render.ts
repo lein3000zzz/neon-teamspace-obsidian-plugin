@@ -140,8 +140,8 @@ export function renderPanel(
   iconButton(
     toolbar,
     "arrow-up-from-line",
-    "Push to Neon",
-    busy || blocked,
+    state.lastSync === null ? "Push to Neon (after the first sync)" : "Push to Neon",
+    busy || blocked || state.lastSync === null,
     () => actions.sync("push"),
     key,
     "push",

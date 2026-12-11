@@ -114,9 +114,15 @@ describe("the panel", () => {
     running.root.button("Sync: pull, then push").click();
     expect(running.calls).toEqual([]);
 
-    const blocked = draw({ blocker: "Connect this device to Neon first." });
+    const blocked = draw({ lastSync: NOW, blocker: "Connect this device to Neon first." });
     expect(blocked.root.button("Push to Neon").disabled).toBe(true);
     expect(blocked.status.textContent).toBe("Connect this device to Neon first.");
+  });
+
+  it("offers no push before the first sync", () => {
+    const { root } = draw({});
+    expect(root.button("Push to Neon (after the first sync)").disabled).toBe(true);
+    expect(root.button("Pull from Neon").disabled).toBe(false);
   });
 
   it("tells what runs in a live region", () => {

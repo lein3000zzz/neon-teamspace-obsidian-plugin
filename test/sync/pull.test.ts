@@ -72,6 +72,42 @@ describe("the first sync", () => {
     expect(h.vault.notes()).toEqual(["Neon/Acme/General/Roadmap.md", "Neon/Other/Team/There.md"]);
   });
 
+  it("refuses a push before the device's first sync, writing nothing", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");
+
+    const result = await h.engine.sync("push");
+
+    expect(result.ran).toBe(false);
+    expect(result.errors[0]!.message).toMatch(/^Sync or pull once before pushing/);
+    expect(h.plans).toEqual([]);
+    expect(h.vault.notes()).toEqual([]);
+    expect(h.engine.lastSync).toBeNull();
+    expect(h.neon.calls.filter((call) => !call.startsWith("whoami"))).toEqual([]);
+  });
+
+  it("pushes nothing to a workspace chosen later before it is synced, and asks nothing", async () => {
+    const h = harness();
+    h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Plan", "p");
+    await h.engine.sync();
+    const other = h.neon.addWorkspace("Other");
+    const team = h.neon.addTeamspace(other, "Team");
+    h.neon.addPage(other, { teamspace_id: team }, "There", "t");
+    h.settings.workspaces.push(other);
+    await h.vault.write("Neon/Other/Team/Mine.md", "Mine\n");
+
+    const result = await h.engine.sync("push");
+
+    expect(h.plans).toHaveLength(1);
+    expect(h.neon.count("createPage")).toBe(0);
+    expect(result.errors).toEqual([
+      expect.objectContaining({ message: expect.stringMatching(/Other/) as unknown }),
+    ]);
+    // Unrecorded, it is asked about at the next sync of both ways.
+    await h.engine.sync();
+    expect(h.plans).toHaveLength(2);
+  });
+
   it("refuses a root folder that is not empty at first connect", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Roadmap", "Text");

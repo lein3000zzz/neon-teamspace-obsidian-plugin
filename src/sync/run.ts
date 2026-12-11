@@ -278,8 +278,13 @@ export class Run {
       return this.finish();
     }
 
-    // A workspace newly chosen waits for a sync of everything.
+    // A workspace newly chosen waits for a sync of everything, and is never first pushed to.
     if (this.scope !== null) listed = listed.filter((entry) => entry.previous !== null);
+    if (this.mode === "push") {
+      for (const entry of listed.filter((other) => other.previous === null))
+        this.error(`Pull or sync once to bring ${entry.workspace.name} in; a push leaves it.`);
+      listed = listed.filter((entry) => entry.previous !== null);
+    }
 
     // The first sync of a device, or of a workspace newly chosen, counts what it will make and
     // asks first.

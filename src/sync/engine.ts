@@ -301,6 +301,9 @@ export class SyncEngine {
     }
     if (scope !== null && state.lastSync === null)
       return stop("Sync everything once before syncing some notes alone.");
+    // A device's first sync takes Neon's pages in, which a push never does.
+    if (mode === "push" && state.lastSync === null)
+      return stop("Sync or pull once before pushing: the first sync brings Neon's pages in.");
     if (!(await this.options.claimRoot())) {
       return stop(
         `The folder ${settings.root} is not empty. Neon's pages go in an empty or new folder the first time; choose another.`,
