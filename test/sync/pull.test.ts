@@ -364,6 +364,37 @@ describe("pulling", () => {
     expect(editor.applied).toEqual([[{ from: 5, to: 9, text: "Two, edited\n" }]]);
   });
 
+  for (const mode of ["pull", "sync"] as const) {
+    it(`says a note typed in during the ${mode} waits for the next sync, not that all is in sync`, async () => {
+      const h = harness();
+      const id = h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Notes", "One\n\nTwo");
+      await h.engine.sync();
+      const path = "Neon/Acme/General/Notes.md";
+      const editor = h.vault.open(path);
+      h.neon.edit(id, "One\n\nTwo, says the team");
+      // The person types while the pull waits for the page.
+      const read = h.neon.pageMarkdown.bind(h.neon);
+      let typed = false;
+      h.neon.pageMarkdown = async (page) => {
+        if (!typed) {
+          typed = true;
+          editor.type("One, typed\n\nTwo\n");
+        }
+        return read(page);
+      };
+
+      const result = await h.engine.sync(mode);
+
+      expect(editor.text()).toBe("One, typed\n\nTwo\n");
+      expect(result.waiting).toEqual([path]);
+      expect(resultText(result)).toBe("Synced: 1 note waits for the next sync.");
+      h.neon.pageMarkdown = read;
+      editor.save();
+      await h.engine.sync();
+      expect(h.neon.textOf(id)).toBe("One, typed\n\nTwo, says the team");
+    });
+  }
+
   it("writes no new page into a note the person made and opened where it goes, during the sync", async () => {
     const h = harness();
     h.neon.addPage(h.workspace, { teamspace_id: h.teamspace }, "Existing", "x");

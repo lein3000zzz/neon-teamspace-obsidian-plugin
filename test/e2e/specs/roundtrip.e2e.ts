@@ -257,7 +257,7 @@ describe("a round trip with Neon", function () {
     );
   });
 
-  it("bug: a pull while the person types in the open note leaves out the teammate's edit and says everything is in sync", async function () {
+  it("says a note the person types in during a pull waits for the next sync", async function () {
     const path = neon.paths.roadmap;
     await edit(neon.mate, neon.pages.roadmap, "says the team.", "says the whole team.");
     // The page's text answers late, so the person types while the pull waits for it.
@@ -277,7 +277,8 @@ describe("a round trip with Neon", function () {
     expect(typed).toContain("The first goal is speed, above all. Then rest too.");
     // The teammate's edit is in the note, or the sync says the note waits for the next one.
     assert.ok(
-      typed.includes("says the whole team.") || outcome.pulled.length > 0,
+      typed.includes("says the whole team.") ||
+        told.some((notice) => notice.includes("1 note waits for the next sync")),
       `The pull left the teammate's edit out of the note, and told the person ${JSON.stringify(told)}. The note: ${JSON.stringify(typed)}`,
     );
   });

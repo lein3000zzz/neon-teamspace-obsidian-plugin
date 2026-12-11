@@ -380,6 +380,7 @@ export class Run {
     // The sub-pages a trash would take with it, as Neon has them now.
     state.ask = state.ask.map((item) => this.withSubPages(item));
     this.result.ask = [...state.ask];
+    this.result.waiting = [...new Set(this.result.waiting)];
     this.ctx.progress({ phase: "done", done: 1, total: 1 });
     return this.result;
   }
@@ -1780,7 +1781,11 @@ export class Run {
       previous = note.text;
     }
     const text = pullNote(this.codec, page.markdown, previous, record.path, record.id);
-    if (!(await this.writeNote(record.path, text, note.text))) return;
+    if (!(await this.writeNote(record.path, text, note.text))) {
+      // Typed in meanwhile: Neon's change waits, with the note's, for the next sync.
+      this.result.waiting.push(record.path);
+      return;
+    }
     await this.ctx.bases.put(record.id, page.revision, page.markdown);
     this.prune(record.id, page.revision);
     const stamp = await sha256(text);

@@ -24,6 +24,8 @@ export function resultText(result: SyncResult): string {
     parts.push(count(result.conflicts.length, "conflict", "conflicts"));
   if (result.ask.length > 0)
     parts.push(`${count(result.ask.length, "question", "questions")} for you`);
+  if (result.waiting.length > 0)
+    parts.push(`${count(result.waiting.length, "note waits", "notes wait")} for the next sync`);
   if (result.errors.length > 0) parts.push(count(result.errors.length, "problem", "problems"));
   const left =
     result.skipped.length === 0
