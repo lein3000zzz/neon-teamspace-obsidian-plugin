@@ -6,6 +6,7 @@ import { signIn, type Redirect } from "./auth/oauth";
 import { randomToken } from "./auth/pkce";
 import { ProtocolCallbacks, loopbackRedirect, type HttpServerModule } from "./auth/redirect";
 import { IndexedDbBases } from "./obsidian/bases";
+import { SavingMarks } from "./obsidian/saving";
 import { PluginFolderFiles } from "./obsidian/state-files";
 import { ObsidianLinks, ObsidianVault } from "./obsidian/vault";
 import { NeonSettingTab } from "./settings-tab";
@@ -60,6 +61,8 @@ export default class NeonTeamspacePlugin extends Plugin {
   /** The sync engine, made once the settings are loaded. */
   engine: SyncEngine | null = null;
   private bases: IndexedDbBases | null = null;
+  /** Obsidian's marks on the files it writes, as the sync heeds them. */
+  private marks: SavingMarks | null = null;
   /** What the panel and the status bar show, and the syncs they run. */
   ui: SyncController | null = null;
 
@@ -153,6 +156,7 @@ export default class NeonTeamspacePlugin extends Plugin {
         }),
       );
       this.registerEvent(this.app.vault.on("modify", (file) => changed(file.path)));
+      this.marks?.watch((ref) => this.registerEvent(ref));
     });
 
     this.registerEvent(
@@ -260,7 +264,8 @@ export default class NeonTeamspacePlugin extends Plugin {
   }
 
   private makeEngine(): SyncEngine {
-    const vault = new ObsidianVault(this.app);
+    this.marks = new SavingMarks(this.app.vault, timers);
+    const vault = new ObsidianVault(this.app, this.marks);
     const folder = this.manifest.dir ?? `${this.app.vault.configDir}/plugins/${this.manifest.id}`;
     this.bases = new IndexedDbBases(`neon-teamspace-bases-${this.store.device.id}`);
     return new SyncEngine({
@@ -317,6 +322,7 @@ export default class NeonTeamspacePlugin extends Plugin {
 
   override onunload(): void {
     this.engine?.stop();
+    this.marks?.stop();
     this.bases?.close();
     this.callbacks.cancelAll();
     this.pending?.close();

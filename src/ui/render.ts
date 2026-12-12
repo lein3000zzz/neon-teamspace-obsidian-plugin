@@ -20,6 +20,7 @@ import {
   localDetail,
   localWord,
   panelStatusParts,
+  savingText,
   splitPath,
   statusText,
   when,
@@ -222,6 +223,32 @@ export function renderPanel(
     state.incoming?.changes.length ?? null,
     (body) => incoming(body, state, actions, key, now),
   );
+  const saving = state.last?.result.saving ?? [];
+  if (saving.length > 0) {
+    section(body, view, key, "waiting", "Waiting for Obsidian", saving.length, (body) => {
+      const list = body.createEl("ul", {
+        cls: "neon-teamspace-list",
+        attr: { "aria-label": "Waiting for Obsidian" },
+      });
+      for (const note of saving.slice(0, ROW_LIMIT)) {
+        const row = list.createEl("li", { cls: "neon-teamspace-row" });
+        const { name, folder } = splitPath(note.path);
+        rowMain(
+          row,
+          name,
+          folder,
+          [],
+          actions.exists(note.path)
+            ? (event) => actions.open(note.path, Keymap.isModEvent(event))
+            : null,
+          key,
+          `waiting:${note.path}:open`,
+        );
+        row.createDiv({ cls: "neon-teamspace-detail", text: savingText(note) });
+      }
+      more(body, saving.length);
+    });
+  }
   const problems = state.last?.result.errors ?? [];
   if (problems.length > 0 && state.last!.result.ran) {
     section(body, view, key, "problems", "Problems in the last sync", problems.length, (body) => {

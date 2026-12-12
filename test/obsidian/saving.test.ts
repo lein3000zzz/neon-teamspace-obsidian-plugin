@@ -1,0 +1,489 @@
+/**
+ * Obsidian's marks on the files it writes, as the sync heeds them, over a vault that writes as
+ * Obsidian's does: every read and write goes through one queue, its adapter's, one at a time; a
+ * write marks its file as it joins the queue, and puts the mark back once its turn is over, as
+ * Obsidian 1.12 and earlier do with true or false, and 1.13 on with a count. A note marked so is
+ * busy; one whose mark two overlapping writes left behind syncs again, once the plugin saw them.
+ */
+
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { busy } from "../../src/sync/vault";
+import * as obsidian from "../fixtures/obsidian";
+
+vi.mock("obsidian", () => import("../fixtures/obsidian"));
+
+const { SavingMarks } = await import("../../src/obsidian/saving");
+const { ObsidianVault } = await import("../../src/obsidian/vault");
+
+const PATH = "Neon/Acme/General/Handbook.md";
+
+type Handler = (file: obsidian.TFile) => void;
+
+/** A held step of the queue, and its go-ahead. */
+function latch(): { wait: Promise<void>; open: () => void } {
+  let open = (): void => {};
+  const wait = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { wait, open };
+}
+
+/** Obsidian's vault as far as the marks go: its files, its 'modify' event, and its adapter. */
+class FakeVault {
+  readonly texts = new Map<string, string>();
+  readonly files = new Map<string, obsidian.TFile>();
+  private readonly handlers: Handler[] = [];
+  /** Whether it marks files as Obsidian 1.13 on does, counting the writes under way. */
+  counts = false;
+  /** Holds back the next write's turn in the queue until it opens. */
+  holdNext: Promise<void> | null = null;
+  /**
+   * Holds back the next write, its file marked, before it joins the queue until it opens: as
+   * another plugin that holds the adapter's writes back makes it wait.
+   */
+  holdBefore: Promise<void> | null = null;
+
+  /** The last of the queue's work. */
+  private chain: Promise<unknown> = Promise.resolve();
+  /** Whether the queue is out of the plugin's sight, as though Obsidian no longer kept it so. */
+  hidden = false;
+
+  readonly adapter = ((vault: FakeVault) => ({
+    get promise(): Promise<unknown> | undefined {
+      return vault.hidden ? undefined : vault.chain;
+    },
+    queue<T>(work: () => Promise<T>): Promise<T> {
+      const next = vault.chain.then(work, work);
+      vault.chain = next;
+      return next;
+    },
+  }))(this);
+
+  constructor(texts: Record<string, string> = { [PATH]: "How the team works.\n" }) {
+    for (const [path, text] of Object.entries(texts)) {
+      this.texts.set(path, text);
+      this.files.set(path, new obsidian.TFile(path));
+    }
+  }
+
+  on(name: string, handler: Handler): { name: string } {
+    if (name === "modify") this.handlers.push(handler);
+    return { name };
+  }
+
+  getFileByPath(path: string): obsidian.TFile | null {
+    return this.files.get(path) ?? null;
+  }
+
+  read(file: obsidian.TFile): Promise<string> {
+    return this.adapter.queue(() => Promise.resolve(this.texts.get(file.path)!));
+  }
+
+  /** Writes a file as Obsidian's `vault.modify` does, and tells of it from inside its turn. */
+  async modify(file: obsidian.TFile, text: string): Promise<void> {
+    const held = this.holdNext;
+    this.holdNext = null;
+    const before = this.holdBefore;
+    this.holdBefore = null;
+    const write = async (): Promise<void> => {
+      if (held !== null) await held;
+      this.texts.set(file.path, text);
+      for (const handler of this.handlers) handler(file);
+    };
+    // Obsidian's adapter joins the queue at once; another plugin may make it wait first.
+    const join = (): Promise<void> =>
+      before === null ? this.adapter.queue(write) : before.then(() => this.adapter.queue(write));
+    if (this.counts) {
+      file.saving = Number(file.saving) + 1;
+      try {
+        await join();
+      } finally {
+        file.saving = Number(file.saving) - 1;
+      }
+      return;
+    }
+    // Obsidian 1.12 and earlier: what the mark was, put back once the write is done.
+    const was = file.saving;
+    file.saving = true;
+    try {
+      await join();
+    } finally {
+      file.saving = was;
+    }
+  }
+
+  /** Holds the queue's next turn back, as a slow disk busy with another file does. */
+  block(): () => void {
+    const held = latch();
+    void this.adapter.queue(() => held.wait);
+    return held.open;
+  }
+}
+
+const timers = {
+  setTimeout: (callback: () => void, ms: number): number =>
+    setTimeout(callback, ms) as unknown as number,
+  clearTimeout: (id: number): void => clearTimeout(id),
+};
+
+/**
+ * The marks and the vault adapter over a fake vault, watching from the start; `kept` holds the
+ * files whose mark the plugin judged stale, its earlier runs too.
+ */
+function setUp(vault = new FakeVault(), kept = new WeakSet<obsidian.TFile>()) {
+  const marks = new SavingMarks(vault as never, timers, Date.now, kept as never);
+  marks.watch(() => undefined);
+  const app = {
+    vault,
+    workspace: { getLeavesOfType: () => [] },
+  };
+  const adapter = new ObsidianVault(app as never, marks);
+  return { vault, marks, adapter, file: vault.files.get(PATH)! };
+}
+
+/** Until the queue has had nothing to do for a while, as the marks wait for it. */
+async function settled(vault: FakeVault): Promise<void> {
+  for (let round = 0; round < 5; round += 1) {
+    await vault.adapter.promise;
+    await new Promise((resolve) => setTimeout(resolve, 5));
+  }
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe("Obsidian's mark on a file it writes", () => {
+  it("makes the note busy while a write of it is under way, and not once it is done", async () => {
+    const { vault, adapter, file } = setUp();
+    const held = latch();
+    vault.holdNext = held.wait;
+
+    const writing = vault.modify(file, "Saved.\n");
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(busy(adapter, PATH, null)).toBe(true);
+    // The write takes its time: the mark is heeded, however long that is.
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(adapter.writing(PATH)).toBe(true);
+
+    held.open();
+    await writing;
+    expect(file.saving).toBe(false);
+    expect(adapter.writing(PATH)).toBe(false);
+  });
+
+  it("is taken as left behind once two overlapping writes ended and the queue has nothing to do", async () => {
+    const { vault, adapter, file } = setUp();
+
+    // As the editor saves a note and another plugin stamps it as it is written: the second
+    // write begins before the first is done.
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    expect(file.saving).toBe(true);
+
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(busy(adapter, PATH, null)).toBe(false);
+    expect(await adapter.unsure(PATH)).toBe(false);
+    expect(await adapter.read(PATH)).toBe("Stamped.\n");
+  });
+
+  it("is taken as left behind by a plugin that writes the note from the vault's 'modify' event", async () => {
+    const vault = new FakeVault();
+    let stamping = false;
+    vault.on("modify", (changed) => {
+      if (stamping) return;
+      stamping = true;
+      void vault.modify(
+        changed,
+        `---\nupdated: 2026-12-12\n---\n${vault.texts.get(changed.path)!}`,
+      );
+    });
+    const { adapter, file } = setUp(vault);
+
+    await vault.modify(file, "How the team works, typed.\n");
+    await settled(vault);
+
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(await adapter.read(PATH)).toBe(
+      "---\nupdated: 2026-12-12\n---\nHow the team works, typed.\n",
+    );
+  });
+
+  it("is heeded after overlapping writes ended while the queue still writes the note", async () => {
+    const { vault, adapter, file } = setUp();
+    const open = vault.block();
+    const first = vault.modify(file, "Saved.\n");
+    const second = vault.modify(file, "Stamped.\n");
+    const held = latch();
+    vault.holdNext = held.wait;
+    const third = vault.modify(file, "Saved again.\n");
+
+    open();
+    await Promise.all([first, second]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    // The third write has its turn and takes its time: the mark it found set is heeded.
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+    // Not a mark the vault cannot tell about: the queue writes the note.
+    expect(await adapter.unsure(PATH)).toBe(false);
+    expect(adapter.writing(PATH)).toBe(true);
+
+    held.open();
+    await third;
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+  });
+
+  it("is heeded when set with nothing in the queue, and the vault cannot tell", async () => {
+    const { vault, adapter, file } = setUp();
+
+    // As a write whose turn another plugin holds back, before it joins the queue, leaves it.
+    file.saving = true;
+    await settled(vault);
+
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(busy(adapter, PATH, null)).toBe(true);
+    expect(await adapter.unsure(PATH)).toBe(true);
+  });
+
+  it("is judged anew once a write of the note ends with the mark put back", async () => {
+    const { vault, adapter, file } = setUp();
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(false);
+
+    // Put back by something else: a later write marks the note, and puts the mark back.
+    file.saving = false;
+    await vault.modify(file, "Saved later.\n");
+    await settled(vault);
+    // As a write whose turn another plugin holds back, before it joins the queue, leaves it.
+    file.saving = true;
+    expect(adapter.writing(PATH)).toBe(true);
+  });
+
+  it("is heeded as the plugin starts, when it did not see the writes that left it", async () => {
+    const vault = new FakeVault();
+    const file = vault.files.get(PATH)!;
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    expect(file.saving).toBe(true);
+
+    const { adapter } = setUp(vault);
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(await adapter.unsure(PATH)).toBe(true);
+    // Writes the plugin sees now tell nothing of how the mark came: each puts back true.
+    await vault.modify(file, "Saved later.\n");
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(true);
+  });
+
+  it("is heeded while a write of the note waits to join the queue, though another write of it ends", async () => {
+    const { vault, adapter, file } = setUp();
+    // As a tab closes, and another plugin holds Obsidian's write of its note back before the
+    // queue: the note is marked, and the queue has nothing to do.
+    const held = latch();
+    vault.holdBefore = held.wait;
+    const closing = vault.modify(file, "Typed, then the tab closed.\n");
+    expect(file.saving).toBe(true);
+
+    // Meanwhile another write of the note, as of its front matter, has its turn and ends.
+    await vault.modify(file, "---\ntags: [plan]\n---\nHow the team works.\n");
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(busy(adapter, PATH, null)).toBe(true);
+    expect(await adapter.unsure(PATH)).toBe(true);
+
+    held.open();
+    await closing;
+    await settled(vault);
+    expect(file.saving).toBe(false);
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(await adapter.read(PATH)).toBe("Typed, then the tab closed.\n");
+  });
+
+  it("is heeded as the plugin starts again while a write of the note waits to join the queue", async () => {
+    const vault = new FakeVault();
+    const file = vault.files.get(PATH)!;
+    const kept = new WeakSet<obsidian.TFile>();
+    const earlier = setUp(vault, kept);
+    const held = latch();
+    vault.holdBefore = held.wait;
+    const closing = vault.modify(file, "Typed, then the tab closed.\n");
+    await settled(vault);
+    expect(earlier.adapter.writing(PATH)).toBe(true);
+
+    // Turned off and on, or updated, while the write waits.
+    earlier.marks.stop();
+    const { adapter } = setUp(vault, kept);
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+
+    held.open();
+    await closing;
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(false);
+  });
+
+  it("left behind, stays so as the plugin starts again", async () => {
+    const vault = new FakeVault();
+    const file = vault.files.get(PATH)!;
+    const kept = new WeakSet<obsidian.TFile>();
+    const earlier = setUp(vault, kept);
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+    expect(earlier.adapter.writing(PATH)).toBe(false);
+
+    earlier.marks.stop();
+    const { adapter } = setUp(vault, kept);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(await adapter.unsure(PATH)).toBe(false);
+  });
+
+  it("is taken as left behind by a plugin that hears of the note's write after the marks do", async () => {
+    const { vault, adapter, file } = setUp();
+    // Its write joins the queue once the marks heard of the first.
+    let stamping = false;
+    vault.on("modify", (changed) => {
+      if (stamping) return;
+      stamping = true;
+      void vault.modify(
+        changed,
+        `---\nupdated: 2026-12-12\n---\n${vault.texts.get(changed.path)!}`,
+      );
+    });
+
+    await vault.modify(file, "How the team works, typed.\n");
+    await settled(vault);
+
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+  });
+
+  it("is heeded when put back after the writes overlapped, then set again before the queue had nothing to do", async () => {
+    const { vault, adapter, file } = setUp();
+    const open = vault.block();
+    const both = Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    open();
+    await both;
+    expect(file.saving).toBe(true);
+
+    // More work joins the queue. Meanwhile the mark is put back, as a write begun after the
+    // overlap puts it back once done, then set again, as by a write held back before the queue.
+    const more = vault.block();
+    file.saving = false;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    file.saving = true;
+    more();
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(true);
+  });
+
+  it("left behind, is heeded again once the sync sees it put back and set again", async () => {
+    const { vault, adapter, file } = setUp();
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(false);
+
+    // Put back by something else, then set by a write held back before the queue.
+    file.saving = false;
+    expect(adapter.writing(PATH)).toBe(false);
+    file.saving = true;
+    expect(adapter.writing(PATH)).toBe(true);
+  });
+
+  it("left behind, is heeded again while work that may be a write of the note joined the queue behind a read of it", async () => {
+    const { vault, adapter, file } = setUp();
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(false);
+
+    // The queue is busy; the sync's read joins it; a tab closed meanwhile saves its note once
+    // the queue has done what it had, after the read.
+    const open = vault.block();
+    const reading = adapter.read(PATH);
+    const saving = vault.modify(file, "Typed, then the tab closed.\n");
+    open();
+    expect(await reading).toBe("Stamped.\n");
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(busy(adapter, PATH, null)).toBe(true);
+
+    await saving;
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(await adapter.read(PATH)).toBe("Typed, then the tab closed.\n");
+    expect(adapter.writing(PATH)).toBe(false);
+  });
+
+  it("left behind, gives the text a later write leaves to a read that joins the queue after it", async () => {
+    const { vault, adapter, file } = setUp();
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+
+    const open = vault.block();
+    const saving = vault.modify(file, "Saved later.\n");
+    const reading = adapter.read(PATH);
+    open();
+
+    expect(await reading).toBe("Saved later.\n");
+    await saving;
+  });
+
+  it("counts the writes under way from Obsidian 1.13, and is never taken as left behind", async () => {
+    const vault = new FakeVault();
+    vault.counts = true;
+    const file = vault.files.get(PATH)!;
+    file.saving = 0;
+    const { adapter } = setUp(vault);
+    const open = vault.block();
+
+    const both = Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    expect(file.saving).toBe(2);
+    expect(adapter.writing(PATH)).toBe(true);
+    open();
+    await both;
+    expect(file.saving).toBe(0);
+    expect(adapter.writing(PATH)).toBe(false);
+
+    // Set with nothing in the queue, as a write held back before its turn leaves it.
+    file.saving = 1;
+    await settled(vault);
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(await adapter.unsure(PATH)).toBe(false);
+  });
+
+  it("is heeded as set when the vault keeps no queue the plugin can see", async () => {
+    const vault = new FakeVault();
+    const file = vault.files.get(PATH)!;
+    const { adapter } = setUp(vault);
+    // As though Obsidian no longer kept its queue where the plugin reads it.
+    vault.hidden = true;
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+    expect(await adapter.unsure(PATH)).toBe(false);
+  });
+
+  it("judges nothing once the plugin unloads", async () => {
+    const { vault, marks, adapter, file } = setUp();
+    const open = vault.block();
+    const both = Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    marks.stop();
+    open();
+    await both;
+    await settled(vault);
+
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(true);
+  });
+});

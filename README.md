@@ -13,7 +13,11 @@ Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-te
 3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` into **Repository** and press Enter. BRAT looks up the releases and lists them in the menu that says **Select a version**.
 4. Choose **Latest version** in that menu, then **Add plugin**. Until a version is chosen, **Add plugin** does nothing. BRAT installs the newest release, betas included, and turns the plugin on, as **Enable after installing the plugin** is ticked.
 
-**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
+**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings.
+
+Choose **Latest version** rather than a numbered one: BRAT keeps a version you choose by its number, and skips the plugin whenever it checks for updates. To follow new releases again, run the command of step 2 for the same repository, and choose **Latest version**, which installs the newest release in its place.
+
+Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
 
 ### Install by hand
 
@@ -79,7 +83,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 - When Neon renames a workspace or a teamspace, its whole folder is renamed, with any files of yours in it.
 - A note taken back to exactly the text it had before one of the last ten changes pulled into it looks like an old copy coming back, from a backup or an editor left open, and so does a note whose file is older than the sync's last write of it, as a backup that keeps files' times puts back. The sync keeps it in the conflicts folder instead of sending it; **Send my version** on the conflict in the panel sends it after all.
 - When Neon makes a new note's page but its answer never arrives, and someone changes that page before your next sync takes it in, the note can end up as a second page beside the first. Nothing is lost, and you can trash the one you don't want.
-- On Obsidian 1.12 and earlier, a note that two writes reach at once, such as another plugin stamping its front matter as it saves, can stay marked as saving until Obsidian restarts. The sync leaves such a note waiting instead of reading it mid-save, so it syncs again after a restart.
+- On Obsidian 1.12 and earlier, a note that two writes reach at once, such as another plugin stamping its front matter as it saves, can stay marked as saving until Obsidian restarts. When Neon Teamspace sees the two writes happen, it tells that mark from a save under way and syncs the note. When it didn't see them, as for a note marked before the plugin started, it can't tell the mark from a save another plugin holds back, so it leaves the note waiting and the panel says why. Restarting Obsidian clears the mark. Once a note is marked for good, the mark no longer shows its later saves, so the sync can't see a save of it that another plugin holds back before it reaches the disk.
 
 ## Network use and your data
 

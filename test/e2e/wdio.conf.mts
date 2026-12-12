@@ -35,8 +35,13 @@ const options = (appVersion: string, installerVersion: string) => ({
   appVersion,
   installerVersion,
   // The repository's root, where the build leaves main.js beside manifest.json and styles.css;
-  // and, turned off, the plugin a spec turns on to keep a note's editor empty as Obsidian starts.
-  plugins: ["../..", { path: "plugins/slow-open", enabled: false }],
+  // and, turned off, the plugins specs turn on: one keeps a note's editor empty as Obsidian
+  // starts, another stamps a note's front matter as Obsidian writes it.
+  plugins: [
+    "../..",
+    { path: "plugins/slow-open", enabled: false },
+    { path: "plugins/stamp", enabled: false },
+  ],
   vault: "vault",
 });
 
