@@ -13,7 +13,11 @@ Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-te
 3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` into **Repository** and press Enter. BRAT looks up the releases and lists them in the menu that says **Select a version**.
 4. Choose **Latest version** in that menu, then **Add plugin**. Until a version is chosen, **Add plugin** does nothing. BRAT installs the newest release, betas included, and turns the plugin on, as **Enable after installing the plugin** is ticked.
 
-**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
+**BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings.
+
+Choose **Latest version** rather than a numbered one: BRAT keeps a version you choose by its number, and skips the plugin whenever it checks for updates. To follow new releases again, run the command of step 2 for the same repository, and choose **Latest version**, which installs the newest release in its place.
+
+Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
 
 ### Install by hand
 
