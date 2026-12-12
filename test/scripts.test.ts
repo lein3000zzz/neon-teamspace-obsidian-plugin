@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { versionsKey } from "../scripts/e2e-versions";
 import { CORPUS, syncCorpus } from "../scripts/sync-corpus";
 
 const made: string[] = [];
@@ -52,5 +53,20 @@ describe("scripts/sync-corpus.ts", () => {
   it("fails when the ref has no corpus", () => {
     const repo = repository();
     expect(() => syncCorpus(repo, "before", join(repo, "out"))).toThrow(/no corpus/);
+  });
+});
+
+describe("scripts/e2e-versions.ts", () => {
+  it("names a set of Obsidian downloads by the launcher's version and each pair once, sorted", () => {
+    expect(
+      versionsKey("3.5.0", [
+        ["1.8.7", "1.5.8"],
+        ["1.15.1", "1.15.1"],
+        ["1.15.1", "1.15.1"],
+      ]),
+    ).toBe("3.5.0-1.15.1-1.15.1_1.8.7-1.5.8");
+    expect(versionsKey("3.5.0", [["1.15.1", "1.15.1"]])).not.toBe(
+      versionsKey("3.6.0", [["1.15.1", "1.15.1"]]),
+    );
   });
 });

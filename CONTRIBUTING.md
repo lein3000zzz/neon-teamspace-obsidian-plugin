@@ -37,7 +37,7 @@ The tests of `src/ui` and `src/main.ts` load them with the `obsidian` module moc
 
 ## Checks
 
-`make check` runs what CI runs before it builds. `tsc -b` checks the types of the plugin, and separately of the tests and scripts. ESLint checks Obsidian's rules from `eslint-plugin-obsidianmd`, warnings as errors. Prettier checks the formatting, and Vitest runs the tests. CI then builds, installs the result into a throwaway vault folder, and scans the commits for secrets. The required check for branch protection is `All checks`.
+`make check` runs what CI runs before it builds. `tsc -b` checks the types of the plugin, and separately of the tests and scripts. ESLint checks Obsidian's rules from `eslint-plugin-obsidianmd`, warnings as errors. Prettier checks the formatting, and Vitest runs the tests. CI then builds, installs the result into a throwaway vault folder, scans the commits for secrets, and runs [the end-to-end tests](#the-end-to-end-tests) in a real Obsidian. The required check for branch protection is `All checks`, which passes only when every other job passed. No job needs a secret, so pull requests from forks run them all.
 
 ## The integration test
 
@@ -63,8 +63,14 @@ NEON_SERVER_IMAGE=neon-teamspace-server:local NEON_WEB_IMAGE=neon-teamspace-web:
 - They run on the Obsidian of `minAppVersion` and on the newest, and `mobile.e2e.ts` on Obsidian's mobile emulation. `OBSIDIAN_VERSIONS` and `OBSIDIAN_MOBILE_VERSIONS` choose others, as `app/installer` pairs (an empty `OBSIDIAN_MOBILE_VERSIONS` skips the mobile run), `E2E_SPEC` runs one spec file alone, and `E2E_INSTANCES` sets how many Obsidians run at once, 3 by default.
 - The test vault keeps Obsidian's settings in the main window and deleted files in its own `.trash` folder: a container has neither a second window WebdriverIO follows nor a system trash.
 - `test/e2e/plugins` holds plugins installed beside this one, turned off, which `test/e2e/run.sh` builds. A spec turns `slow-open` on for a restart of Obsidian: it holds back the reads of one note, so that the editor Obsidian reopens on it stays empty for a few seconds, as it is for a moment on any start. `stamp` writes a note's front matter as Obsidian saves the note, as plugins that keep an "updated" property do; on Obsidian 1.12 and earlier, that leaves the note marked as being saved.
-- Screenshots of the panel, the first sync's question and the settings go to `E2E_SCREENS`, `test/e2e/screens` by default.
+- Screenshots of the panel, the first sync's question and the settings go to `E2E_SCREENS`, `test/e2e/screens` by default, and one of the window as a test failed to its `failed` folder. WebdriverIO's logs, every command it sent, and Neon's go to `E2E_LOGS`, `test/e2e/logs` by default.
 - A test whose name starts with `bug:` shows a defect the plugin still has, and fails until it is fixed.
+
+CI runs `make e2e` on every pull request and push, on an amd64 Ubuntu runner, against the Neon images of the version it names, by digest. Instead of the volume, it keeps Obsidian's downloads in a folder, which `NEON_E2E_CACHE_DIR` names and `actions/cache` saves under the versions `scripts/e2e-versions.ts` resolves before the run, so a new Obsidian starts a new cache. When the job fails, its logs and screenshots are attached to the run as the artifact `e2e-<attempt>`. To run as CI does:
+
+```sh
+NEON_SERVER_IMAGE=ghcr.io/lein3000zzz/neon-teamspace-server:0.2.3 NEON_WEB_IMAGE=ghcr.io/lein3000zzz/neon-teamspace-web:0.2.3 make e2e
+```
 
 ## Releases
 
