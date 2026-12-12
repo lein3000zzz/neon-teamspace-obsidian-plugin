@@ -2,23 +2,37 @@
 
 Sync the workspaces of a [Neon Teamspace](https://github.com/lein3000zzz/neon-teamspace) server with a folder of your Obsidian vault: pages as notes, sub-pages as folders, and their attachments, both ways, when you press Sync.
 
-> This is a beta. Install it through BRAT, as below. It needs Neon Teamspace 0.2.3 or later. The [docs](https://neon.lein3000.dev/docs/) cover Neon Teamspace itself.
+> This is a beta. Install it through BRAT, or by hand, as below. It needs Obsidian 1.8.7 or later and Neon Teamspace 0.2.3 or later. The [docs](https://neon.lein3000.dev/docs/) cover Neon Teamspace itself.
 
-## Install the beta through BRAT
+## Install
 
-1. Install [BRAT](https://github.com/TfTHacker/obsidian42-brat) from **Settings → Community plugins** and turn it on.
+[BRAT](https://github.com/TfTHacker/obsidian42-brat) installs the beta and keeps it up to date. BRAT needs Obsidian 1.11.4 or later; on an older Obsidian, [install by hand](#install-by-hand).
+
+1. Install BRAT from **Settings → Community plugins** and turn it on.
 2. Run **BRAT: Plugins: Add a beta plugin for testing (with or without version)** from the command palette.
-3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` and choose **Add plugin**. BRAT installs the newest release, betas included.
-4. Turn on **Neon Teamspace** under **Settings → Community plugins**.
+3. Paste `lein3000zzz/neon-teamspace-obsidian-plugin` into **Repository** and press Enter. BRAT looks up the releases and lists them in the menu that says **Select a version**.
+4. Choose **Latest version** in that menu, then **Add plugin**. Until a version is chosen, **Add plugin** does nothing. BRAT installs the newest release, betas included, and turns the plugin on, as **Enable after installing the plugin** is ticked.
 
 **BRAT: Plugins: Check for updates to all beta plugins and UPDATE** brings a newer beta in. BRAT also does it each time Obsidian starts, unless you turn **Auto-update plugins at startup** off in its settings. Each release's files carry a build provenance attestation: `gh attestation verify main.js --repo lein3000zzz/neon-teamspace-obsidian-plugin` checks one.
+
+### Install by hand
+
+Before Obsidian 1.11.4, **Settings → Community plugins** offers an old BRAT, which fails to install. Install the plugin by hand instead:
+
+1. Download `main.js`, `manifest.json` and `styles.css` from the newest [release](https://github.com/lein3000zzz/neon-teamspace-obsidian-plugin/releases).
+2. Put them in a folder `neon-teamspace` in your vault's `.obsidian/plugins` folder. Folders whose names start with a dot are hidden on macOS and Linux.
+3. Under **Settings → Community plugins**, turn community plugins on if they are off, choose **Reload plugins**, then turn on **Neon Teamspace**.
+
+To update, put a newer release's three files in the same folder, and turn the plugin off and on.
 
 ## Set up
 
 1. Open **Settings → Neon Teamspace** and enter your server's address.
 2. Choose the folder Neon's workspaces go in, `Neon` unless you change it. It must be empty, or new, when you first connect.
 3. Turn on **This device syncs with Neon**. If another tool, such as Obsidian Sync or iCloud, already syncs this vault between your devices, turn it on for one device only.
-4. Choose **Connect**. Neon's consent page opens in your browser. Tick the workspaces the vault may read and write, and allow. You can sign in with an API token instead, made under **Account → API tokens** in Neon.
+4. Connect, with your Neon account or with an API token:
+   - With **Sign in with** on **Neon account**, choose **Connect**. Neon's consent page opens in your browser. Tick the workspaces the vault may read and write, and allow.
+   - Or set **Sign in with** to **API token**, and paste into **API token** a token made under **Account → API tokens** in Neon.
 5. Choose the workspaces to sync, open the Neon panel from the ribbon, and press **Sync**. The first sync says how many notes and attachments it will write, and their size, before it writes any.
 
 On Linux, where an `obsidian://` link may open a second Obsidian, set **Come back from the browser through** to the loopback address.
@@ -65,6 +79,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 - When Neon renames a workspace or a teamspace, its whole folder is renamed, with any files of yours in it.
 - A note taken back to exactly the text it had before one of the last ten changes pulled into it looks like an old copy coming back, from a backup or an editor left open, and so does a note whose file is older than the sync's last write of it, as a backup that keeps files' times puts back. The sync keeps it in the conflicts folder instead of sending it; **Send my version** on the conflict in the panel sends it after all.
 - When Neon makes a new note's page but its answer never arrives, and someone changes that page before your next sync takes it in, the note can end up as a second page beside the first. Nothing is lost, and you can trash the one you don't want.
+- On Obsidian 1.12 and earlier, a note that two writes reach at once, such as another plugin stamping its front matter as it saves, can stay marked as saving until Obsidian restarts. The sync leaves such a note waiting instead of reading it mid-save, so it syncs again after a restart.
 
 ## Network use and your data
 

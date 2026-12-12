@@ -1,6 +1,6 @@
 {
   "name": "neon-teamspace-obsidian-plugin",
-  "version": "0.1.0-beta.1",
+  "version": "0.1.0-beta.2",
   "description": "Sync the workspaces of a Neon Teamspace server with a folder of an Obsidian vault.",
   "private": true,
   "license": "MIT",

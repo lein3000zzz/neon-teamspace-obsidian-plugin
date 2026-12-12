@@ -7,6 +7,10 @@ set -eu
 bun install --frozen-lockfile
 # The bundle alone: make check type-checks.
 node esbuild.config.mjs production
+# The plugin a spec turns on to keep a note's editor empty as Obsidian starts.
+node node_modules/esbuild/bin/esbuild test/e2e/plugins/slow-open/main.ts --bundle \
+  --format=cjs --target=es2022 --external:obsidian --log-level=warning \
+  --outfile=test/e2e/plugins/slow-open/main.js
 
 # Neon's own address, NEON_E2E_ORIGIN, which its OAuth metadata names, answers here as on the
 # machine it runs on.

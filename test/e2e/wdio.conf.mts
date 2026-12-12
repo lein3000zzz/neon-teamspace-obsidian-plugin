@@ -34,8 +34,9 @@ const mobileSpecs = ["./specs/mobile.e2e.ts"];
 const options = (appVersion: string, installerVersion: string) => ({
   appVersion,
   installerVersion,
-  // The repository's root, where the build leaves main.js beside manifest.json and styles.css.
-  plugins: ["../.."],
+  // The repository's root, where the build leaves main.js beside manifest.json and styles.css;
+  // and, turned off, the plugin a spec turns on to keep a note's editor empty as Obsidian starts.
+  plugins: ["../..", { path: "plugins/slow-open", enabled: false }],
   vault: "vault",
 });
 
