@@ -408,22 +408,36 @@ describe("the panel", () => {
     const result = emptyResult("sync");
     const saving = `${GENERAL}/Alpha.md`;
     const marked = `${GENERAL}/Beta.md`;
-    result.waiting.push(saving, marked, `${GENERAL}/Gamma.md`);
-    result.saving.push({ path: saving, why: "saving" }, { path: marked, why: "marked" });
-    const { root, calls } = draw({ lastSync: NOW, last: { at: NOW, result } }, [saving, marked]);
+    const busy = `${GENERAL}/Delta.md`;
+    result.waiting.push(saving, marked, `${GENERAL}/Gamma.md`, busy);
+    result.saving.push(
+      { path: saving, why: "saving" },
+      { path: marked, why: "marked" },
+      { path: busy, why: "busy" },
+    );
+    const { root, calls } = draw({ lastSync: NOW, last: { at: NOW, result } }, [
+      saving,
+      marked,
+      busy,
+    ]);
 
     const section = root.button(/^Waiting for Obsidian/);
-    expect(section.textContent).toBe("Waiting for Obsidian2");
+    expect(section.textContent).toBe("Waiting for Obsidian3");
     const rows = root.byClass("neon-teamspace-row");
     expect(rows.map((row) => row.byClass("neon-teamspace-name")[0]!.textContent)).toEqual([
       "Alpha",
       "Beta",
+      "Delta",
     ]);
     expect(rows[0]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
       /^Obsidian was saving this note as the sync reached it\. The next sync takes it in\.$/,
     );
     expect(rows[1]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
       /^Obsidian still marks this note as being saved, and the sync cannot tell whether it is\. Another plugin may be holding the save back.*or after you restart Obsidian\.$/,
+    );
+    // Not seen saving: the sync gave up waiting to tell.
+    expect(rows[2]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
+      /^Obsidian was busy reading and writing files for too long as the sync reached this note, so the sync could not tell whether a save of it was still to come\. The next sync takes it in\.$/,
     );
     root.button(/^Beta/).click();
     expect(calls).toEqual([["open", marked, false]]);

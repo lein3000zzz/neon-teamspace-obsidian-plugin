@@ -84,6 +84,16 @@ export interface VaultAdapter {
    */
   writing?(path: string): boolean;
   /**
+   * Waits until no write of the file at the path that Obsidian began can still come after a
+   * write made now: Obsidian saves the note of a tab closed while the vault was busy only once
+   * the vault is done with what it had, without telling of it before, and a write made meanwhile
+   * would go first, and be lost under the save. True then, and `writing` tells of every write
+   * under way; false when the vault stayed too busy to tell. The sync waits for it before it
+   * writes into an existing file, then looks at `writing` and writes, awaiting nothing between.
+   * Absent in a vault whose writes go in the order they are made.
+   */
+  settle?(path: string): Promise<boolean>;
+  /**
    * Whether the vault cannot tell if it is writing the file at the path: it marks the file as
    * being written while it has nothing to do. Absent in a vault that always can.
    */

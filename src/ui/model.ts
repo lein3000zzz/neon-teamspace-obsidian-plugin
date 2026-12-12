@@ -171,6 +171,8 @@ export function localDetail(change: LocalChange): string | null {
 export function savingText(note: SavingNote): string {
   if (note.why === "saving")
     return "Obsidian was saving this note as the sync reached it. The next sync takes it in.";
+  if (note.why === "busy")
+    return "Obsidian was busy reading and writing files for too long as the sync reached this note, so the sync could not tell whether a save of it was still to come. The next sync takes it in.";
   return "Obsidian still marks this note as being saved, and the sync cannot tell whether it is. Another plugin may be holding the save back, or Obsidian 1.12 and earlier left the mark after two saves of the note at once. The note syncs once Obsidian is done saving it, or after you restart Obsidian.";
 }
 
