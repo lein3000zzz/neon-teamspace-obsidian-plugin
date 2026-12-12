@@ -141,11 +141,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/e2e-cache/obsidian
           key: obsidian-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.key }}
-      # A run takes about five minutes. A hung one fails this step well before the job's own
-      # limit, which would cancel the job and skip the upload below.
+      # A run takes about five minutes. scripts/e2e.ts stops a hung one at NEON_E2E_TIMEOUT_MINUTES,
+      # then writes Neon's logs and removes Neon as after any run. The step's own limit comes
+      # later: there the runner ends the step with the run still going, before any of that. Both
+      # come well before the job's limit, which would cancel the job and skip the upload below.
       - name: End-to-end tests
         timeout-minutes: 20
         env:
+          NEON_E2E_TIMEOUT_MINUTES: 15
           NEON_E2E_CACHE_DIR: ${{ runner.temp }}/e2e-cache
           E2E_SCREENS: ${{ runner.temp }}/e2e/screens
           E2E_LOGS: ${{ runner.temp }}/e2e/logs

@@ -215,6 +215,11 @@ describe("the workflows", () => {
     expect(steps[upload]!.if).toBe("failure()");
     // A hung run fails its step, so the upload still runs, rather than the job being cancelled.
     expect(steps[run]!["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]!);
+    // Before that, the script stops it itself, with minutes left to write Neon's logs and remove
+    // Neon: at the step's limit, the runner ends the step and uploads with the run still going.
+    const limit = Number(steps[run]!.env?.NEON_E2E_TIMEOUT_MINUTES);
+    expect(limit).toBeGreaterThan(0);
+    expect(limit + 3).toBeLessThanOrEqual(steps[run]!["timeout-minutes"]!);
   });
 
   it("release on version tags, attesting the files they attach", () => {

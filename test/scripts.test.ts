@@ -5,6 +5,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { run, timeoutMinutes } from "../scripts/e2e";
 import { versionsKey } from "../scripts/e2e-versions";
 import { CORPUS, syncCorpus } from "../scripts/sync-corpus";
 
@@ -53,6 +54,28 @@ describe("scripts/sync-corpus.ts", () => {
   it("fails when the ref has no corpus", () => {
     const repo = repository();
     expect(() => syncCorpus(repo, "before", join(repo, "out"))).toThrow(/no corpus/);
+  });
+});
+
+describe("scripts/e2e.ts", () => {
+  it("kills a command still running at the run's deadline, and fails it", () => {
+    const started = Date.now();
+    expect(run("sh", ["-c", "exec sleep 30"], process.env, started + 300)).not.toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(run("sh", ["-c", "exit 0"], process.env, Date.now() + 10_000)).toBe(0);
+    expect(run("sh", ["-c", "exit 3"], process.env)).toBe(3);
+    // Past the deadline, the next command does not start.
+    expect(run("sh", ["-c", "exit 0"], process.env, Date.now() - 1)).not.toBe(0);
+  });
+
+  it("gives a run the minutes NEON_E2E_TIMEOUT_MINUTES names, 30 without it", () => {
+    expect(timeoutMinutes(undefined)).toBe(30);
+    expect(timeoutMinutes("")).toBe(30);
+    expect(timeoutMinutes("15")).toBe(15);
+    expect(timeoutMinutes("0.5")).toBe(0.5);
+    for (const value of ["0", "-1", "soon", "Infinity"]) {
+      expect(() => timeoutMinutes(value), value).toThrow(/not a number of minutes/);
+    }
   });
 });
 
