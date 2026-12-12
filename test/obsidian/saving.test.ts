@@ -645,37 +645,59 @@ describe("a write into a note's file", () => {
     again();
   });
 
-  it("of a note's links waits for the save of its tab, closed while the queue was busy, and rewrites what it wrote", async () => {
-    const LINKS = "Neon/Acme/General/Links.md";
-    const FROM = "Neon/Acme/General/Old.md";
-    const TO = "Neon/Acme/General/New.md";
-    const vault = new FakeVault({
-      [PATH]: "How the team works.\n",
-      [LINKS]: "See [[Old]].\n",
-      [TO]: "",
-    });
-    const marks = new SavingMarks(vault as never, timers, Date.now, new WeakSet());
-    marks.watch(() => undefined);
-    const app = {
-      vault,
-      workspace: { getLeavesOfType: () => [] },
-      metadataCache: {
-        // As Obsidian read the note before the tab closed.
-        getFileCache: () => ({
-          links: [
-            {
-              original: "[[Old]]",
-              link: "Old",
-              position: { start: { offset: 4 }, end: { offset: 11 } },
-            },
-          ],
-        }),
-        getFirstLinkpathDest: () => null,
-        fileToLinktext: () => "New",
+  it("does not wait without a queue the plugin can see", async () => {
+    const { vault, adapter } = setUp();
+    const open = vault.block();
+    vault.hidden = true;
+
+    expect(await adapter.settle(PATH)).toBe(true);
+    open();
+  });
+});
+
+const LINKS = "Neon/Acme/General/Links.md";
+const FROM = "Neon/Acme/General/Old.md";
+const TO = "Neon/Acme/General/New.md";
+
+/** Where each wikilink is in a note's text, as Obsidian's metadata cache reads it. */
+function linksIn(text: string) {
+  return {
+    links: [...text.matchAll(/\[\[([^\]|]*)(\|[^\]]*)?\]\]/g)].map((found) => ({
+      original: found[0],
+      link: found[1]!,
+      position: {
+        start: { offset: found.index },
+        end: { offset: found.index + found[0].length },
       },
-    };
-    const adapter = new ObsidianVault(app as never, marks);
-    const file = vault.files.get(LINKS)!;
+    })),
+  };
+}
+
+/**
+ * The adapter over a vault whose note at LINKS names FROM, moved to TO, as Obsidian read it:
+ * `text`. `before` sets the vault up before the plugin starts.
+ */
+function linking(text = "See [[Old]].\n", before?: (vault: FakeVault) => void) {
+  const vault = new FakeVault({ [PATH]: "How the team works.\n", [LINKS]: text, [TO]: "" });
+  before?.(vault);
+  const marks = new SavingMarks(vault as never, timers, Date.now, new WeakSet());
+  marks.watch(() => undefined);
+  const app = {
+    vault,
+    workspace: { getLeavesOfType: () => [] },
+    metadataCache: {
+      getFileCache: () => linksIn(text),
+      getFirstLinkpathDest: () => null,
+      fileToLinktext: () => "New",
+    },
+  };
+  const adapter = new ObsidianVault(app as never, marks);
+  return { vault, adapter, file: vault.files.get(LINKS)! };
+}
+
+describe("a rewrite of a note's links to a note Neon moved", () => {
+  it("waits for the save of its tab, closed while the queue was busy, and rewrites what it wrote", async () => {
+    const { vault, adapter, file } = linking();
 
     const open = vault.block();
     const saving = vault.closeTab(file, "See [[Old]], typed.\n");
@@ -686,12 +708,25 @@ describe("a write into a note's file", () => {
     expect(vault.texts.get(LINKS)).toBe("See [[New]], typed.\n");
   });
 
-  it("does not wait without a queue the plugin can see", async () => {
-    const { vault, adapter } = setUp();
-    const open = vault.block();
-    vault.hidden = true;
+  it("goes ahead on a note Obsidian 1.12 left marked before the plugin started", async () => {
+    // As two writes of it at once leave it, with no write under way since.
+    const { vault, adapter } = linking("See [[Old]].\n", (vault) => {
+      vault.files.get(LINKS)!.saving = true;
+    });
+    await settled(vault);
 
-    expect(await adapter.settle(PATH)).toBe(true);
-    open();
+    await adapter.relink(LINKS, FROM, TO);
+    expect(vault.texts.get(LINKS)).toBe("See [[New]].\n");
+  });
+
+  it("leaves the links while Obsidian 1.13 counts a write of the note that has not joined the queue", async () => {
+    // As another plugin holds the write back before the queue: it would put its text over them.
+    const { vault, adapter, file } = linking();
+    vault.counts = true;
+    file.saving = 1;
+    await settled(vault);
+
+    await expect(adapter.relink(LINKS, FROM, TO)).rejects.toThrow(/still writing the note/);
+    expect(vault.texts.get(LINKS)).toBe("See [[Old]].\n");
   });
 });

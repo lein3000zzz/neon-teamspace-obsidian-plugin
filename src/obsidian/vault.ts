@@ -139,10 +139,13 @@ export class ObsidianVault implements VaultAdapter {
       });
     }
     if (edits.length === 0) return;
-    // As for any write into a note's file: once a save Obsidian began wrote it, and not while
-    // Obsidian writes it, else the save would put its own text over the links. What it wrote may
-    // have moved a link: one not where it was is left as it is.
-    if (!(await this.settle(source)) || this.writing(source))
+    // As for any write into a note's file: once a save Obsidian began wrote it, else the save
+    // would put its own text over the links. A write of the note that Obsidian 1.13 on still
+    // counts then waits before the queue, as another plugin holds it back, and would do the same.
+    // Up to 1.12 the mark may stay set with no write under way, until Obsidian restarts, and the
+    // links are rewritten once only: they are rewritten. What the save wrote may have moved a
+    // link: one not where it was is left as it is.
+    if (!(await this.settle(source)) || counted(file))
       throw new Error("Obsidian is still writing the note; its links are left as they are.");
     await this.app.vault.process(file, (data) => {
       let out = data;
@@ -242,6 +245,15 @@ function editorNote(view: MarkdownView, path: string): OpenNote {
       return true;
     },
   };
+}
+
+/**
+ * Whether Obsidian counts a write of the file under way: from 1.13, its mark, outside its API, is
+ * how many there are. Up to 1.12 it is true or false, and may stay true with none.
+ */
+function counted(file: TFile): boolean {
+  const saving: unknown = (file as unknown as { saving?: unknown }).saving;
+  return typeof saving === "number" && saving > 0;
 }
 
 function parentOf(path: string): string {
