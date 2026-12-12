@@ -230,6 +230,8 @@ export class Run {
   private readonly busy = new Set<string>();
   /** The notes left alone, by path, as Obsidian was writing them. */
   private readonly writing = new Set<string>();
+  /** The notes left alone, by path, as the vault stayed too busy to tell whether it saved them. */
+  private readonly crowded = new Set<string>();
   /** Synced pages whose notes were deleted and whose grace passed. */
   private readonly toTrash = new Set<string>();
   /**
@@ -399,7 +401,10 @@ export class Run {
     const { vault } = this.ctx;
     const notes: SavingNote[] = [];
     for (const path of this.result.waiting) {
-      if (!this.writing.has(path)) continue;
+      if (!this.writing.has(path)) {
+        if (this.crowded.has(path)) notes.push({ path, why: "busy" });
+        continue;
+      }
       const unsure = (await vault.unsure?.(path)) === true;
       notes.push({ path, why: unsure ? "marked" : "saving" });
     }
@@ -684,11 +689,11 @@ export class Run {
 
   /**
    * Waits until no save of a note that Obsidian began can come after a write into its file made
-   * now; false, the note noted as being written, when the vault stayed too busy to tell.
+   * now; false, the note noted as such, when the vault stayed too busy to tell.
    */
   private async settled(path: string): Promise<boolean> {
     if ((await this.ctx.vault.settle?.(path)) !== false) return true;
-    this.writing.add(path);
+    this.crowded.add(path);
     return false;
   }
 

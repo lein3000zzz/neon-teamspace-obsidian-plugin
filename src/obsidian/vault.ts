@@ -156,7 +156,11 @@ export class ObsidianVault implements VaultAdapter {
         // counts then waits before the queue, as another plugin holds it back, and would do the
         // same. Up to 1.12 the mark may stay set with no write under way, until Obsidian
         // restarts, and the links are rewritten once only: they are rewritten.
-        if (!(await this.settle(source)) || counted(file))
+        if (!(await this.settle(source)))
+          throw new Error(
+            "Obsidian was too busy to tell whether it was saving the note; its links are left as they are.",
+          );
+        if (counted(file))
           throw new Error("Obsidian is still writing the note; its links are left as they are.");
         const moved = await this.rewriteLinks(file, source, from, target, readings);
         if (moved === null) return;

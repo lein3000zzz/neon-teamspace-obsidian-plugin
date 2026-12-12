@@ -260,7 +260,7 @@ describe("a note whose tab closed during a sync while the vault was busy, its sa
     expect(first.pulled).toEqual([]);
     expect(first.pushed).toEqual([]);
     expect(first.waiting).toEqual([NOTES]);
-    expect(first.saving).toEqual([{ path: NOTES, why: "saving" }]);
+    expect(first.saving).toEqual([{ path: NOTES, why: "busy" }]);
     expect(h.neon.count("editMarkdown")).toBe(edits);
     expect(h.vault.text(NOTES)).toBe(note);
 

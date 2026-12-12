@@ -822,6 +822,23 @@ describe("a rewrite of a note's links to a note Neon moved", () => {
     expect(vault.texts.get(LINKS)).toBe("See [[New]].\n");
   });
 
+  it("leaves the links, and says why, while the queue stays too busy to tell whether a save of the note is to come", async () => {
+    vi.useFakeTimers();
+    const { vault, adapter } = linking();
+    const open = vault.block();
+
+    const relinking = adapter.relink(LINKS, FROM, TO).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(await relinking).toMatch(
+      /^Obsidian was too busy to tell whether it was saving the note/,
+    );
+    expect(vault.texts.get(LINKS)).toBe("See [[Old]].\n");
+    open();
+  });
+
   it("leaves the links while Obsidian 1.13 counts a write of the note that has not joined the queue", async () => {
     // As another plugin holds the write back before the queue: it would put its text over them.
     const { vault, adapter, file } = linking();

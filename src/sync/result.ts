@@ -87,14 +87,15 @@ export interface SyncResult {
 }
 
 /**
- * A note the sync left alone as Obsidian was writing it: `saving` while Obsidian saved it, or may
- * have, its vault too busy for the sync to tell; and `marked` while Obsidian marked it as being
- * written and the sync could not tell whether it was, as Obsidian 1.12 and earlier may leave a
- * note after two writes of it at once.
+ * A note the sync left alone as Obsidian was, or may have been, writing it: `saving` while
+ * Obsidian saved it; `marked` while Obsidian marked it as being written and the sync could not
+ * tell whether it was, as Obsidian 1.12 and earlier may leave a note after two writes of it at
+ * once; and `busy` while Obsidian's vault stayed too busy for the sync to tell whether a save of
+ * it was still to come.
  */
 export interface SavingNote {
   path: string;
-  why: "saving" | "marked";
+  why: "saving" | "marked" | "busy";
 }
 
 export function emptyResult(mode: SyncMode): SyncResult {
