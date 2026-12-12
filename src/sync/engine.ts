@@ -600,7 +600,7 @@ export class SyncEngine {
     const open = vault.openNote(record.path);
     const typed = open === null ? null : await editorText(vault, record.path, open);
     if (open !== null && typed === null)
-      throw new Error(`${record.path} is still opening in its editor. Try again once it shows.`);
+      throw new Error(`${record.path} is still loading in its editor. Try again in a moment.`);
     const current = typed ?? (await vault.read(record.path));
     const changed = new Error(`${record.path} changed since. Put your version in by hand.`);
     if (current === null) throw changed;

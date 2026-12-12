@@ -113,7 +113,9 @@ for (const [how, loading] of loadings) {
       const editor = h.vault.open(NOTES);
       loading(editor);
 
-      await expect(h.engine.acceptStale(conflict!.id)).rejects.toThrow(/still opening/);
+      await expect(h.engine.acceptStale(conflict!.id)).rejects.toThrow(
+        /still loading in its editor/,
+      );
       expect(editor.applied).toEqual([]);
       expect(h.vault.text(NOTES)).toBe(note);
       expect(await h.engine.conflicts()).toHaveLength(1);

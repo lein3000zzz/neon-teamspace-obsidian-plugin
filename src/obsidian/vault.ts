@@ -159,15 +159,19 @@ export class ObsidianVault implements VaultAdapter {
 
 /**
  * The note a view shows to edit, through its editor, while the view is on it. The view keeps the
- * text it last read from the file or wrote to it, and none before it has read it: as Obsidian
- * reopens its tabs, a view is on its note a moment before it has read it, its editor empty. An
- * editor empty over a file that is not is taken as one of those too.
+ * text it last read from the file or wrote to it, as its `lastSavedData`, and none before it has
+ * read it: as Obsidian reopens its tabs, a view is on its note a moment before it has read it,
+ * its editor empty. An editor empty over a file that is not is taken as one of those too. The
+ * view's `data` is not that text: Obsidian sets it to the editor's text 10 ms after each change
+ * to it, the person's or the sync's, and saves it to the file only 2 s after the last.
  */
 function editorNote(view: MarkdownView, path: string): OpenNote {
   /** The text the view last read or wrote, while it is on the note and has read it. */
   const saved = (): string | null => {
-    const data: unknown = view.data;
-    return view.file?.path === path && typeof data === "string" ? data : null;
+    // Not in Obsidian's API: were it gone, no editor would count as holding its note, and open
+    // notes would be read from their files, and written once closed.
+    const last: unknown = (view as unknown as { lastSavedData?: unknown }).lastSavedData;
+    return view.file?.path === path && typeof last === "string" ? last : null;
   };
   const holding = (): Editor | null => {
     const editor = view.editor as Editor | undefined;
