@@ -280,6 +280,11 @@ export class TAbstractFile {
 export class TFile extends TAbstractFile {
   /** Its size, as the vault keeps it up to date. */
   readonly stat = { size: 0, mtime: 0, ctime: 0 };
+  /**
+   * Whether the vault writes it now, outside Obsidian's API: true or false up to Obsidian 1.12,
+   * how many writes are under way from 1.13.
+   */
+  saving: boolean | number = false;
 
   get extension(): string {
     const dot = this.path.lastIndexOf(".");

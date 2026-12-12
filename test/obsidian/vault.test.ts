@@ -38,14 +38,19 @@ function view(
   return made;
 }
 
-/** The adapter over an app whose workspace has these views open, and whose files are `files`. */
+/**
+ * The adapter over an app whose workspace has these views open, and whose files are `files`, the
+ * one at PATH `file`.
+ */
 function vaultWith(
   views: obsidian.MarkdownView[],
   files = new Map<string, string>([[PATH, TEXT]]),
+  file = new obsidian.TFile(PATH),
 ) {
   const app = {
     vault: {
-      getFileByPath: (path: string) => (files.has(path) ? new obsidian.TFile(path) : null),
+      getFileByPath: (path: string) =>
+        files.has(path) ? (path === PATH ? file : new obsidian.TFile(path)) : null,
       read: (file: obsidian.TFile) => Promise.resolve(files.get(file.path)!),
     },
     workspace: {
@@ -79,16 +84,16 @@ describe("a note open in an editor", () => {
     expect(note.apply([{ from: 2, to: 9, text: "Hello" }])).toBe(true);
     // What Obsidian does 10 ms after the change: its data is the editor's text, the file not yet.
     open.data = open.editor!.getValue();
-    expect(busy(note)).toBe(false);
+    expect(busy(vault, PATH, note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBe(changed);
     // And 2 s after it, the save, which takes the text as written before the file has it.
     open.lastSavedData = changed;
     open.saving = true;
-    expect(busy(note)).toBe(true);
+    expect(busy(vault, PATH, note)).toBe(true);
     expect(await editorText(vault, PATH, note)).toBeNull();
     files.set(PATH, changed);
     open.saving = false;
-    expect(busy(note)).toBe(false);
+    expect(busy(vault, PATH, note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBe(changed);
   });
 
@@ -150,10 +155,10 @@ describe("a note open in an editor", () => {
     const vault = vaultWith([open]);
     const note = vault.openNote(PATH)!;
 
-    expect(busy(note)).toBe(false);
+    expect(busy(vault, PATH, note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBeNull();
     open.saving = true;
-    expect(busy(note)).toBe(true);
+    expect(busy(vault, PATH, note)).toBe(true);
     expect(await editorText(vault, PATH, note)).toBeNull();
   });
 
@@ -165,7 +170,7 @@ describe("a note open in an editor", () => {
     const vault = vaultWith([open]);
     const note = vault.openNote(PATH)!;
 
-    expect(busy(note)).toBe(true);
+    expect(busy(vault, PATH, note)).toBe(true);
     expect(await editorText(vault, PATH, note)).toBeNull();
   });
 
@@ -196,6 +201,28 @@ describe("a note open in an editor", () => {
     const loaded = view({ editor: `${TEXT}Typed.\n` });
 
     expect(vaultWith([loading, loaded]).openNote(PATH)!.text()).toBe(`${TEXT}Typed.\n`);
+  });
+
+  it("is busy while the vault writes its file, its tab closed or not", () => {
+    // As a tab closes, Obsidian takes it off the workspace before it writes the note.
+    const file = new obsidian.TFile(PATH);
+    const vault = vaultWith([], undefined, file);
+
+    expect(vault.openNote(PATH)).toBeNull();
+    expect(vault.writing(PATH)).toBe(false);
+    expect(busy(vault, PATH, null)).toBe(false);
+    // Obsidian 1.8.7 to 1.12 marks the file as being written; 1.13 on counts the writes.
+    file.saving = true;
+    expect(busy(vault, PATH, null)).toBe(true);
+    file.saving = 0;
+    expect(busy(vault, PATH, null)).toBe(false);
+    file.saving = 2;
+    expect(busy(vault, PATH, null)).toBe(true);
+
+    const open = view();
+    file.saving = 1;
+    const opened = vaultWith([open], undefined, file);
+    expect(busy(opened, PATH, opened.openNote(PATH))).toBe(true);
   });
 
   it("is left to its file in reading view, which Obsidian saves before it shows", () => {

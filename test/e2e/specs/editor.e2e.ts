@@ -645,4 +645,81 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       await release(path);
     }
   });
+
+  it("keeps no copy at a sync while Obsidian writes a note the sync pulled into, its tab closed", async function () {
+    const path = neon.paths.january;
+    const note = await show(path);
+    await edit(neon.mate, neon.pages.january, "Month one, planned.", "Month one, planned well.");
+    await hold(path);
+    try {
+      const pull = await sync("pull");
+      assert.deepEqual([pull.errors, pull.pulled], [[], [{ kind: "updated", path }]]);
+      const pulled = (await editorText(path))!;
+      assert.ok(pulled.includes("Month one, planned well."), pulled);
+      // The tab closes: Obsidian takes it off the workspace, then writes the note, which waits
+      // while a sync runs.
+      await holdWrites(path);
+      await browser.executeObsidian(({ app, obsidian }, path) => {
+        const leaf = app.workspace
+          .getLeavesOfType("markdown")
+          .find(
+            (each) => each.view instanceof obsidian.MarkdownView && each.view.file?.path === path,
+          );
+        if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
+        leaf.detach();
+      }, path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      assert.deepEqual([await editorText(path), await read(path)], [null, note]);
+      const first = await sync();
+      await releaseWrites();
+      await until(async () => (await read(path)) === pulled, "Obsidian did not save the note.");
+      const second = await sync();
+      assert.deepEqual(
+        [first, second].map((outcome) => [outcome.errors, outcome.pushed, outcome.conflicts]),
+        [
+          [[], [], []],
+          [[], [], []],
+        ],
+      );
+      assert.ok((await text(neon.mate, neon.pages.january)).includes("Month one, planned well."));
+    } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  });
+
+  it("keeps no copy at a sync while Obsidian writes a note the sync pulled into, its tab moved on", async function () {
+    const path = neon.paths.palette;
+    const other = neon.paths.roadmap;
+    await show(path);
+    await edit(neon.mate, neon.pages.palette, "The colours we use", "The colours we all use");
+    await hold(path);
+    try {
+      const pull = await sync("pull");
+      assert.deepEqual([pull.errors, pull.pulled], [[], [{ kind: "updated", path }]]);
+      const pulled = (await editorText(path))!;
+      assert.ok(pulled.includes("The colours we all use"), pulled);
+      // The tab moves to another note: Obsidian writes the note it leaves, which waits while a
+      // sync runs. Before 1.15 the editor is emptied first, and the view forgets what it read.
+      await holdWrites(path);
+      await moveTab(path, other);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      const first = await sync();
+      await releaseWrites();
+      await moved(other);
+      await until(async () => (await read(path)) === pulled, "Obsidian did not save the note.");
+      const second = await sync();
+      assert.deepEqual(
+        [first, second].map((outcome) => [outcome.errors, outcome.pushed, outcome.conflicts]),
+        [
+          [[], [], []],
+          [[], [], []],
+        ],
+      );
+      assert.ok((await text(neon.mate, neon.pages.palette)).includes("The colours we all use"));
+    } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  });
 });

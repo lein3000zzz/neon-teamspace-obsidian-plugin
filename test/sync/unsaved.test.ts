@@ -170,3 +170,32 @@ describe("a tab that moved to the note while Obsidian still writes the note it s
     expect(editor.text()).toBe(`${TEXT}\n\nA teammate's paragraph\n`);
   });
 });
+
+describe("a note the sync wrote through its editor, whose tab closes as Obsidian writes it", () => {
+  it("is no stale copy at a sync before the write is done, nor after", async () => {
+    const { h, id, note } = await synced();
+    const editor = h.vault.open(NOTES);
+    h.neon.edit(id, `${TEXT}\n\nA teammate's paragraph`);
+    const pull = await h.engine.sync("pull");
+    expect(pull.pulled).toEqual([expect.objectContaining({ kind: "updated", path: NOTES })]);
+    const pulled = editor.text()!;
+    // The tab leaves the workspace, and Obsidian writes the note after.
+    h.vault.closeSaving(NOTES);
+
+    const result = await h.engine.sync();
+
+    expect(h.vault.text(NOTES)).toBe(note);
+    expect(result.errors).toEqual([]);
+    expect(result.conflicts).toEqual([]);
+    expect(result.waiting).toEqual([NOTES]);
+    expect(result.pushed).toEqual([]);
+    expect(await h.engine.localChanges()).toEqual({ fresh: false, changes: [] });
+    h.vault.land(NOTES);
+    const after = await h.engine.sync();
+    expect(after.errors).toEqual([]);
+    expect(after.conflicts).toEqual([]);
+    expect(after.pushed).toEqual([]);
+    expect(h.vault.text(NOTES)).toBe(pulled);
+    expect(h.neon.textOf(id)).toBe(`${TEXT}\n\nA teammate's paragraph`);
+  });
+});

@@ -56,11 +56,12 @@ export class MemoryEditor implements OpenNote {
   beginSave(): void {
     this.stored = this.buffer;
     this.writing = true;
+    this.vault.underway.set(this.path, this.stored);
   }
 
   /** The file has the text the editor saves. */
   endSave(): void {
-    this.vault.files.set(this.path, this.stored);
+    this.vault.land(this.path);
     this.writing = false;
   }
 }
@@ -78,6 +79,8 @@ export class MemoryVault implements VaultAdapter {
   readonly writes: string[] = [];
   /** Called before each write and move, to make one fail as a crash would. */
   beforeChange: ((what: string, path: string) => void) | null = null;
+  /** The writes under way, as Obsidian's of a note it saves: the text each leaves in its file. */
+  readonly underway = new Map<string, string>();
 
   private parents(path: string): void {
     const parts = path.split("/");
@@ -95,6 +98,27 @@ export class MemoryVault implements VaultAdapter {
   close(path: string): void {
     this.editors.get(path)?.save();
     this.editors.delete(path);
+  }
+
+  /**
+   * Closes the editor open on a note as Obsidian closes a tab: the tab leaves the workspace, and
+   * the note's write is under way until `land`.
+   */
+  closeSaving(path: string): void {
+    this.editors.get(path)?.beginSave();
+    this.editors.delete(path);
+  }
+
+  writing(path: string): boolean {
+    return this.underway.has(path);
+  }
+
+  /** The write under way of a note is done: its file has the text. */
+  land(path: string): void {
+    const text = this.underway.get(path);
+    if (text === undefined) return;
+    this.files.set(path, text);
+    this.underway.delete(path);
   }
 
   text(path: string): string | null {

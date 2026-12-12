@@ -619,12 +619,12 @@ export class Run {
   private async readNote(path: string): Promise<string | null | typeof BUSY> {
     const { vault } = this.ctx;
     const open = vault.openNote(path);
-    if (busy(open)) return BUSY;
+    if (busy(vault, path, open)) return BUSY;
     const typed = open === null ? null : await editorText(vault, path, open);
     if (typed !== null) return typed;
     const text = await vault.read(path);
     // Begun while the file was read, a write may leave what was read behind.
-    return busy(vault.openNote(path)) ? BUSY : text;
+    return busy(vault, path, vault.openNote(path)) ? BUSY : text;
   }
 
   /**
@@ -637,7 +637,7 @@ export class Run {
   private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
     const { vault, own } = this.ctx;
     const open = vault.openNote(path);
-    if (busy(open)) return false;
+    if (busy(vault, path, open)) return false;
     if (open !== null) {
       // Only where no note is: a note open in an editor is one.
       if (expected === null) return false;
@@ -646,10 +646,12 @@ export class Run {
       if (current === null || open.text() !== current) return false;
       if (expected !== undefined && current !== expected) return false;
       // Begun meanwhile, a save may drop what goes into the editor now.
-      if (busy(open)) return false;
+      if (busy(vault, path, open)) return false;
       return open.apply(textChanges(current, text));
     }
     const exists = await vault.exists(path);
+    // Begun meanwhile, a write would put its own text over this one.
+    if (busy(vault, path, vault.openNote(path))) return false;
     if (!exists) own.create(path);
     return vault.write(path, text, expected);
   }
@@ -836,7 +838,7 @@ export class Run {
     for (const record of index.pages()) {
       if (!present.has(record.path)) continue;
       const open = vault.openNote(record.path);
-      if (busy(open)) {
+      if (busy(vault, record.path, open)) {
         leave(record);
         continue;
       }

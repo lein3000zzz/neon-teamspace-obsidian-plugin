@@ -600,7 +600,7 @@ export class SyncEngine {
     const open = vault.openNote(record.path);
     // What goes into a note as Obsidian writes it may never reach the file.
     const saving = new Error(`${record.path} is being saved. Try again in a moment.`);
-    if (busy(open)) throw saving;
+    if (busy(vault, record.path, open)) throw saving;
     const typed = open === null ? null : await editorText(vault, record.path, open);
     if (open !== null && typed === null)
       throw new Error(`${record.path} is still loading in its editor. Try again in a moment.`);
@@ -618,7 +618,7 @@ export class SyncEngine {
     const stamp = await sha256(next);
     // Typed in since it was read: nothing is changed.
     if (open !== null && open.text() !== current) throw changed;
-    if (busy(open)) throw saving;
+    if (busy(vault, record.path, open)) throw saving;
     this.index.putPage({
       ...record,
       previousStamps: record.previousStamps.filter((entry) => !stamp.startsWith(entry)),

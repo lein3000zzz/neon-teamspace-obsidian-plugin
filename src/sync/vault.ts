@@ -78,6 +78,12 @@ export interface VaultAdapter {
    */
   openNote(path: string): OpenNote | null;
   /**
+   * Whether the vault is writing the file at the path now, as Obsidian does as it saves a note,
+   * its tab open or closed: what the file has is about to change. Absent in a vault whose writes
+   * are done once they return.
+   */
+  writing?(path: string): boolean;
+  /**
    * The notes whose links name the file at a path now, as the vault resolves them; absent in
    * a vault that keeps no links.
    */
@@ -111,14 +117,15 @@ export async function editorText(
 }
 
 /**
- * Whether Obsidian is writing a note now: the editor open on it is saving. Neither the editor's
- * text nor the file's is surely the note's then: the editor may hold another note's text, which
- * it is writing to that note's file, and the file is about to change. Nothing of the note is
- * taken or sent, and nothing is written into it, through its editor or into its file, until the
- * write is done: the note waits for the next sync.
+ * Whether Obsidian is writing a note now: the editor open on it is saving, or the vault is
+ * writing its file, as when a tab closed, or moved to another note, a moment after the sync
+ * wrote into its editor. Neither the editor's text nor the file's is surely the note's then: the
+ * editor may hold another note's text, which it is writing to that note's file, and the file is
+ * about to change. Nothing of the note is taken or sent, and nothing is written into it, through
+ * its editor or into its file, until the write is done: the note waits for the next sync.
  */
-export function busy(open: OpenNote | null): boolean {
-  return open?.saving() === true;
+export function busy(vault: VaultAdapter, path: string, open: OpenNote | null): boolean {
+  return open?.saving() === true || vault.writing?.(path) === true;
 }
 
 /** Whether a folder is missing or holds nothing at all, as a root folder must at first connect. */

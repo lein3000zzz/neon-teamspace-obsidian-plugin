@@ -139,6 +139,14 @@ export class ObsidianVault implements VaultAdapter {
     });
   }
 
+  writing(path: string): boolean {
+    // Not in Obsidian's API: true while the vault writes the file up to Obsidian 1.12, and how
+    // many writes of it are under way from 1.13. Were it gone, a note whose tab closed as
+    // Obsidian wrote it could be read from the file before the write is done.
+    const saving: unknown = (this.file(path) as { saving?: unknown } | null)?.saving;
+    return saving === true || (typeof saving === "number" && saving > 0);
+  }
+
   openNote(path: string): OpenNote | null {
     const normal = normalizePath(path);
     let loading: OpenNote | null = null;
