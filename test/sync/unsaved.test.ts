@@ -188,6 +188,7 @@ describe("a note the sync wrote through its editor, whose tab closes as Obsidian
     expect(result.errors).toEqual([]);
     expect(result.conflicts).toEqual([]);
     expect(result.waiting).toEqual([NOTES]);
+    expect(result.saving).toEqual([{ path: NOTES, why: "saving" }]);
     expect(result.pushed).toEqual([]);
     expect(await h.engine.localChanges()).toEqual({ fresh: false, changes: [] });
     h.vault.land(NOTES);
@@ -195,7 +196,50 @@ describe("a note the sync wrote through its editor, whose tab closes as Obsidian
     expect(after.errors).toEqual([]);
     expect(after.conflicts).toEqual([]);
     expect(after.pushed).toEqual([]);
+    expect(after.saving).toEqual([]);
     expect(h.vault.text(NOTES)).toBe(pulled);
     expect(h.neon.textOf(id)).toBe(`${TEXT}\n\nA teammate's paragraph`);
+  });
+});
+
+describe("a note the vault marks as being written, though it cannot tell whether it is", () => {
+  it("waits, and the sync says why, until the vault can tell", async () => {
+    const { h, id } = await synced();
+    await h.vault.write(NOTES, `${TEXT}\n\nWritten here`);
+    h.neon.edit(id, `A teammate's paragraph\n\n${TEXT}`);
+    const edits = h.neon.count("editMarkdown");
+    h.vault.marked.add(NOTES);
+
+    const first = await h.engine.sync();
+
+    expect(first.errors).toEqual([]);
+    expect(first.pushed).toEqual([]);
+    expect(first.pulled).toEqual([]);
+    expect(first.conflicts).toEqual([]);
+    expect(first.waiting).toEqual([NOTES]);
+    expect(first.saving).toEqual([{ path: NOTES, why: "marked" }]);
+    expect(h.neon.count("editMarkdown")).toBe(edits);
+    expect(h.vault.text(NOTES)).toBe(`${TEXT}\n\nWritten here`);
+
+    h.vault.marked.delete(NOTES);
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+    expect(second.waiting).toEqual([]);
+    expect(second.saving).toEqual([]);
+    expect(h.neon.textOf(id)).toBe(`A teammate's paragraph\n\n${TEXT}\n\nWritten here`);
+    expect(h.vault.text(NOTES)).toBe(`A teammate's paragraph\n\n${TEXT}\n\nWritten here\n`);
+  });
+
+  it("lists no note that waits for another reason", async () => {
+    const { h, id } = await synced();
+    await h.vault.write(NOTES, `${TEXT}\n\nWritten here`);
+    h.neon.edit(id, `A teammate's paragraph\n\n${TEXT}`);
+
+    const pull = await h.engine.sync("pull");
+
+    expect(pull.waiting).toEqual([NOTES]);
+    expect(pull.saving).toEqual([]);
   });
 });

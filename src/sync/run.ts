@@ -62,6 +62,7 @@ import { layout, remotePage, spaceFolders, syncable, type KeptNote } from "./rem
 import {
   emptyResult,
   type FirstSyncPlan,
+  type SavingNote,
   type SyncMode,
   type SyncProgress,
   type SyncResult,
@@ -83,7 +84,7 @@ import {
 } from "./status";
 import { mergeTexts, textChanges } from "./text-diff";
 import { size } from "./summary";
-import { busy, editorText, walk, type VaultAdapter } from "./vault";
+import { busy, editorText, walk, type OpenNote, type VaultAdapter } from "./vault";
 
 export interface RunContext {
   api: SyncApi;
@@ -227,6 +228,8 @@ export class Run {
   private readonly unknown = new Set<string>();
   /** Synced notes Obsidian was writing as the scan found them, by page id: the next sync's. */
   private readonly busy = new Set<string>();
+  /** The notes left alone, by path, as Obsidian was writing them. */
+  private readonly writing = new Set<string>();
   /** Synced pages whose notes were deleted and whose grace passed. */
   private readonly toTrash = new Set<string>();
   /**
@@ -305,7 +308,7 @@ export class Run {
     let listed = await this.list();
     if (listed.length === 0 && this.result.errors.length > 0) {
       this.result.ran = false;
-      return this.finish();
+      return await this.finish();
     }
 
     // A workspace newly chosen waits for a sync of everything, and is never first pushed to.
@@ -324,7 +327,7 @@ export class Run {
       if (!(await this.ctx.confirm(plan))) {
         if (fresh || newcomers.length === listed.length) {
           this.result.ran = false;
-          return this.finish();
+          return await this.finish();
         }
         listed = listed.filter((entry) => !newcomers.includes(entry));
         this.result.skipped = newcomers.map((entry) => entry.workspace.name);
@@ -370,10 +373,10 @@ export class Run {
       (this.result.errors.length === 0 || this.result.pulled.length + this.result.pushed.length > 0)
     )
       state.lastSync = this.ctx.now();
-    return this.finish();
+    return await this.finish();
   }
 
-  private finish(): SyncResult {
+  private async finish(): Promise<SyncResult> {
     const { state, index } = this.ctx;
     // An item about a page that no longer syncs, or whose note came back, is settled.
     state.ask = state.ask.filter((item) => {
@@ -386,8 +389,21 @@ export class Run {
     state.ask = state.ask.map((item) => this.withSubPages(item));
     this.result.ask = [...state.ask];
     this.result.waiting = [...new Set(this.result.waiting)];
+    this.result.saving = await this.savingNotes();
     this.ctx.progress({ phase: "done", done: 1, total: 1 });
     return this.result;
+  }
+
+  /** The notes waiting as Obsidian was writing them, each with why, as the panel tells it. */
+  private async savingNotes(): Promise<SavingNote[]> {
+    const { vault } = this.ctx;
+    const notes: SavingNote[] = [];
+    for (const path of this.result.waiting) {
+      if (!this.writing.has(path)) continue;
+      const unsure = (await vault.unsure?.(path)) === true;
+      notes.push({ path, why: unsure ? "marked" : "saving" });
+    }
+    return notes;
   }
 
   /** Saves the state, then drops the bases it no longer names. */
@@ -619,12 +635,19 @@ export class Run {
   private async readNote(path: string): Promise<string | null | typeof BUSY> {
     const { vault } = this.ctx;
     const open = vault.openNote(path);
-    if (busy(vault, path, open)) return BUSY;
+    if (this.isBusy(path, open)) return BUSY;
     const typed = open === null ? null : await editorText(vault, path, open);
     if (typed !== null) return typed;
     const text = await vault.read(path);
     // Begun while the file was read, a write may leave what was read behind.
-    return busy(vault, path, vault.openNote(path)) ? BUSY : text;
+    return this.isBusy(path, vault.openNote(path)) ? BUSY : text;
+  }
+
+  /** Whether Obsidian is writing a note now; it is noted, to tell why the note waits. */
+  private isBusy(path: string, open: OpenNote | null): boolean {
+    if (!busy(this.ctx.vault, path, open)) return false;
+    this.writing.add(path);
+    return true;
   }
 
   /**
@@ -637,7 +660,7 @@ export class Run {
   private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
     const { vault, own } = this.ctx;
     const open = vault.openNote(path);
-    if (busy(vault, path, open)) return false;
+    if (this.isBusy(path, open)) return false;
     if (open !== null) {
       // Only where no note is: a note open in an editor is one.
       if (expected === null) return false;
@@ -646,12 +669,12 @@ export class Run {
       if (current === null || open.text() !== current) return false;
       if (expected !== undefined && current !== expected) return false;
       // Begun meanwhile, a save may drop what goes into the editor now.
-      if (busy(vault, path, open)) return false;
+      if (this.isBusy(path, open)) return false;
       return open.apply(textChanges(current, text));
     }
     const exists = await vault.exists(path);
     // Begun meanwhile, a write would put its own text over this one.
-    if (busy(vault, path, vault.openNote(path))) return false;
+    if (this.isBusy(path, vault.openNote(path))) return false;
     if (!exists) own.create(path);
     return vault.write(path, text, expected);
   }
@@ -838,7 +861,7 @@ export class Run {
     for (const record of index.pages()) {
       if (!present.has(record.path)) continue;
       const open = vault.openNote(record.path);
-      if (busy(vault, record.path, open)) {
+      if (this.isBusy(record.path, open)) {
         leave(record);
         continue;
       }

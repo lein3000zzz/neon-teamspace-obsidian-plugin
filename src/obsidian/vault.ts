@@ -2,10 +2,18 @@ import { MarkdownView, TFile, TFolder, normalizePath, type App, type Editor } fr
 
 import { matchLink, type LinkResolver } from "../sync/links";
 import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../sync/vault";
+import type { SavingMarks } from "./saving";
 
 /** The vault through Obsidian's Vault and FileManager APIs, and open notes through their editors. */
 export class ObsidianVault implements VaultAdapter {
-  constructor(private readonly app: App) {}
+  /**
+   * @param marks Obsidian's marks on the files it writes, as the plugin judges them; without,
+   *   every mark set is heeded.
+   */
+  constructor(
+    private readonly app: App,
+    private readonly marks?: SavingMarks,
+  ) {}
 
   private file(path: string): TFile | null {
     return this.app.vault.getFileByPath(normalizePath(path));
@@ -13,7 +21,9 @@ export class ObsidianVault implements VaultAdapter {
 
   async read(path: string): Promise<string | null> {
     const file = this.file(path);
-    return file === null ? null : this.app.vault.read(file);
+    if (file === null) return null;
+    if (this.marks === undefined) return this.app.vault.read(file);
+    return this.marks.read(file, () => this.app.vault.read(file));
   }
 
   async write(path: string, text: string, expected?: string | null): Promise<boolean> {
@@ -143,8 +153,16 @@ export class ObsidianVault implements VaultAdapter {
     // Not in Obsidian's API: true while the vault writes the file up to Obsidian 1.12, and how
     // many writes of it are under way from 1.13. Were it gone, a note whose tab closed as
     // Obsidian wrote it could be read from the file before the write is done.
-    const saving: unknown = (this.file(path) as { saving?: unknown } | null)?.saving;
+    const file = this.file(path);
+    if (file === null) return false;
+    if (this.marks !== undefined) return this.marks.writing(file);
+    const saving: unknown = (file as unknown as { saving?: unknown }).saving;
     return saving === true || (typeof saving === "number" && saving > 0);
+  }
+
+  async unsure(path: string): Promise<boolean> {
+    const file = this.file(path);
+    return file !== null && this.marks !== undefined && (await this.marks.unsure(file));
   }
 
   openNote(path: string): OpenNote | null {

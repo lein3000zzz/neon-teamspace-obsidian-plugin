@@ -80,8 +80,20 @@ export interface SyncResult {
   attachments: { downloaded: number; uploaded: number };
   /** Notes changed here that a pull left alone: the next push sends them. */
   waiting: string[];
+  /** The notes among those waiting that the sync left alone as Obsidian was writing them. */
+  saving: SavingNote[];
   /** Workspaces chosen later that the person left out of this sync: the next asks again. */
   skipped: string[];
+}
+
+/**
+ * A note the sync left alone as Obsidian was writing it: `saving` while Obsidian saved it, and
+ * `marked` while Obsidian marked it as being written and the sync could not tell whether it was,
+ * as Obsidian 1.12 and earlier may leave a note after two writes of it at once.
+ */
+export interface SavingNote {
+  path: string;
+  why: "saving" | "marked";
 }
 
 export function emptyResult(mode: SyncMode): SyncResult {
@@ -95,6 +107,7 @@ export function emptyResult(mode: SyncMode): SyncResult {
     errors: [],
     attachments: { downloaded: 0, uploaded: 0 },
     waiting: [],
+    saving: [],
     skipped: [],
   };
 }

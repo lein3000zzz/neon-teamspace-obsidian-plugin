@@ -109,8 +109,18 @@ export class MemoryVault implements VaultAdapter {
     this.editors.delete(path);
   }
 
+  /**
+   * The notes the vault marks as being written with no write under way that it can see, as
+   * Obsidian 1.12 and earlier may leave a note after two writes of it at once.
+   */
+  readonly marked = new Set<string>();
+
   writing(path: string): boolean {
-    return this.underway.has(path);
+    return this.underway.has(path) || this.marked.has(path);
+  }
+
+  unsure(path: string): Promise<boolean> {
+    return Promise.resolve(this.marked.has(path) && !this.underway.has(path));
   }
 
   /** The write under way of a note is done: its file has the text. */
