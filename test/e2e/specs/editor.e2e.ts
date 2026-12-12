@@ -727,4 +727,73 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       await release(path);
     }
   });
+
+  it("sends typed text once Obsidian wrote it, its tab closed meanwhile, with a teammate's paragraph, and no copy", async function () {
+    const path = neon.paths.q1;
+    const note = await show(path);
+    await hold(path);
+    try {
+      await cursorAfter(path, "Quarter one.");
+      await type(" Typed before closing.", 20);
+      const typed = (await editorText(path))!;
+      await neon.mate.client.editMarkdown(neon.pages.q1, {
+        operations: [{ op: "append", markdown: "The mate's paragraph." }],
+      });
+      await until(
+        async () => (await viewData(path)) === typed,
+        "Obsidian did not take the typed text as its view's data.",
+      );
+      // The tab closes: Obsidian takes it off the workspace, then writes the typed text, which
+      // waits while a sync runs. Neither the editor nor the file holds the note meanwhile.
+      await holdWrites(path);
+      await browser.executeObsidian(({ app, obsidian }, path) => {
+        const leaf = app.workspace
+          .getLeavesOfType("markdown")
+          .find(
+            (each) => each.view instanceof obsidian.MarkdownView && each.view.file?.path === path,
+          );
+        if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
+        leaf.detach();
+      }, path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      const since = proxy.seen.length;
+      const first = await sync();
+      const waiting = await browser.executeObsidian(({ plugins }) => [
+        ...(plugins.neonTeamspace.ui?.state.last?.result.waiting ?? []),
+      ]);
+      const sent = proxy.seen
+        .slice(since)
+        .filter((request) => !request.startsWith("GET ") && request.includes(neon.pages.q1));
+      const during = await read(path);
+      await releaseWrites();
+      await until(async () => (await read(path)) === typed, "Obsidian did not write the note.");
+      const second = await sync();
+      const third = await sync();
+      assert.deepEqual(
+        {
+          first: [first.errors, first.pushed, first.pulled, first.conflicts],
+          waiting: waiting.includes(path),
+          sent,
+          during,
+          second: [second.errors, second.conflicts],
+          third: [third.errors, third.pushed, third.pulled, third.conflicts],
+        },
+        {
+          first: [[], [], [], []],
+          waiting: true,
+          sent: [],
+          during: note,
+          second: [[], []],
+          third: [[], [], [], []],
+        },
+      );
+      for (const each of [await text(neon.mate, neon.pages.q1), (await read(path))!]) {
+        assert.ok(each.includes("Quarter one. Typed before closing."), each);
+        assert.equal(each.split("The mate's paragraph.").length, 2, each);
+      }
+    } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  });
 });
