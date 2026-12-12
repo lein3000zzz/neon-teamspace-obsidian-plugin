@@ -133,9 +133,14 @@ jobs:
       - *checkout
       - *setup-bun
       - *install
+      # Assigned on its own line, so that the script failing fails the step: inside echo's
+      # arguments, it would leave the key empty, and the downloads cached under no versions.
       - name: Obsidian versions
         id: versions
-        run: echo "key=$(bun scripts/e2e-versions.ts)" >> "$GITHUB_OUTPUT"
+        run: |
+          key=$(bun scripts/e2e-versions.ts)
+          [ -n "$key" ] || { echo "scripts/e2e-versions.ts printed no versions." >&2; exit 1; }
+          echo "key=$key" >> "$GITHUB_OUTPUT"
       - name: Cache Obsidian's downloads
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

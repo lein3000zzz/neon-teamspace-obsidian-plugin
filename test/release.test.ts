@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -145,6 +145,7 @@ describe("scripts/release-notes.ts", () => {
 
 interface Step {
   name?: string;
+  id?: string;
   if?: string;
   "timeout-minutes"?: number;
   uses?: string;
@@ -220,6 +221,38 @@ describe("the workflows", () => {
     const limit = Number(steps[run]!.env?.NEON_E2E_TIMEOUT_MINUTES);
     expect(limit).toBeGreaterThan(0);
     expect(limit + 3).toBeLessThanOrEqual(steps[run]!["timeout-minutes"]!);
+  });
+
+  it("fail the end-to-end tests' versions step when they do not resolve, rather than cache under none", () => {
+    const { workflow } = workflows.find(({ name }) => name === "ci.yml")!;
+    const steps = workflow.jobs.e2e!.steps;
+    const versions = steps.find((step) => step.run?.includes("scripts/e2e-versions.ts") === true)!;
+    const cache = steps.find((step) => step.uses?.startsWith("actions/cache@") === true)!;
+    expect(versions.id).toBe("versions");
+    expect(String(cache.with?.key)).toMatch(/-\$\{\{ steps\.versions\.outputs\.key \}\}$/);
+    /** The step's script, as GitHub runs one that names no shell, with `bun` doing what it is told. */
+    const step = (bun: string): { status: number | null; output: string } => {
+      const dir = mkdtempSync(join(tmpdir(), "neon-ci-step-"));
+      made.push(dir);
+      writeFileSync(join(dir, "bun"), `#!/bin/sh\n${bun}\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "step.sh"), versions.run!);
+      const output = join(dir, "output");
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-e", join(dir, "step.sh")], {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output },
+        stdio: "ignore",
+      });
+      return { status: result.status, output: readFileSync(output, "utf8") };
+    };
+    expect(step("echo 3.5.0-1.15.1-1.15.1")).toEqual({
+      status: 0,
+      output: "key=3.5.0-1.15.1-1.15.1\n",
+    });
+    for (const bun of ["echo 'fetch failed' >&2; exit 1", "exit 0"]) {
+      const { status, output } = step(bun);
+      expect(status, bun).not.toBe(0);
+      expect(output, bun).toBe("");
+    }
   });
 
   it("release on version tags, attesting the files they attach", () => {
