@@ -113,6 +113,48 @@ class FakeVault {
     }
   }
 
+  /**
+   * Writes a file over what it has as Obsidian's `vault.process` does, unless `change` leaves it
+   * as it is, and tells of it from inside its turn.
+   */
+  async process(file: obsidian.TFile, change: (data: string) => string): Promise<string> {
+    const write = (): Promise<string> => {
+      const data = this.texts.get(file.path)!;
+      const text = change(data);
+      if (text === data) return Promise.resolve(data);
+      this.texts.set(file.path, text);
+      for (const handler of this.handlers) handler(file);
+      return Promise.resolve(text);
+    };
+    if (this.counts) {
+      file.saving = Number(file.saving) + 1;
+      try {
+        return await this.adapter.queue(write);
+      } finally {
+        file.saving = Number(file.saving) - 1;
+      }
+    }
+    const was = file.saving;
+    file.saving = true;
+    try {
+      return await this.adapter.queue(write);
+    } finally {
+      file.saving = was;
+    }
+  }
+
+  /**
+   * Saves a note as a tab closes, as Obsidian's editor does: it takes its text as written, waits
+   * until the queue has done the work it has now, then writes the note, marking it.
+   */
+  async closeTab(file: obsidian.TFile, text: string): Promise<void> {
+    const before = this.adapter.promise!;
+    await new Promise((resolve) => {
+      before.then(resolve, resolve);
+    });
+    await this.modify(file, text);
+  }
+
   /** Holds the queue's next turn back, as a slow disk busy with another file does. */
   block(): () => void {
     const held = latch();
@@ -485,5 +527,326 @@ describe("Obsidian's mark on a file it writes", () => {
 
     expect(file.saving).toBe(true);
     expect(adapter.writing(PATH)).toBe(true);
+  });
+});
+
+describe("a write into a note's file", () => {
+  it("waits for the save of the note's tab, closed while the queue was busy", async () => {
+    const { vault, adapter, file } = setUp();
+    const open = vault.block();
+    // The tab closes: its save waits for the queue before it marks the note, or joins it.
+    const saving = vault.closeTab(file, "Typed, then the tab closed.\n");
+    expect(file.saving).toBe(false);
+    expect(adapter.writing(PATH)).toBe(false);
+    let settled = false;
+    const settling = adapter.settle(PATH).then((quiet) => {
+      settled = true;
+      return quiet;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+
+    open();
+    expect(await settling).toBe(true);
+    // The save wrote the note by then: a write over the text the sync read goes no further.
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+    expect(adapter.writing(PATH)).toBe(false);
+    expect(await adapter.write(PATH, "Pulled.\n", "How the team works.\n")).toBe(false);
+    await saving;
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+  });
+
+  it("made without waiting, goes first, and the save of the note's tab puts its text over it", async () => {
+    const { vault, adapter, file } = setUp();
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed, then the tab closed.\n");
+    const writing = adapter.write(PATH, "Pulled.\n", "How the team works.\n");
+
+    open();
+    expect(await writing).toBe(true);
+    await saving;
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+  });
+
+  it("waits for the save of the note's tab, closed while the queue was busy, on a note left marked", async () => {
+    const { vault, adapter, file } = setUp();
+    await Promise.all([vault.modify(file, "Saved.\n"), vault.modify(file, "Stamped.\n")]);
+    await settled(vault);
+    expect(file.saving).toBe(true);
+    expect(adapter.writing(PATH)).toBe(false);
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed, then the tab closed.\n");
+    const settling = adapter.settle(PATH);
+    open();
+    expect(await settling).toBe(true);
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+    // The mark tells nothing here; the text the sync read does.
+    expect(await adapter.write(PATH, "Pulled.\n", "Stamped.\n")).toBe(false);
+    await saving;
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+  });
+
+  it("waits for the save of a tab closed while it waited", async () => {
+    const { vault, adapter, file } = setUp();
+    const open = vault.block();
+    const settling = adapter.settle(PATH);
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    const saving = vault.closeTab(file, "Typed, then the tab closed.\n");
+
+    open();
+    expect(await settling).toBe(true);
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+    await saving;
+  });
+
+  it("waits for the save of a tab closed as the queue had nothing to do", async () => {
+    const { vault, adapter, file } = setUp();
+    const saving = vault.closeTab(file, "Typed, then the tab closed.\n");
+
+    expect(await adapter.settle(PATH)).toBe(true);
+    expect(vault.texts.get(PATH)).toBe("Typed, then the tab closed.\n");
+    await saving;
+  });
+
+  it("gives up waiting while the queue stays busy, then waits a moment only, until it had nothing to do", async () => {
+    vi.useFakeTimers();
+    const { vault, adapter } = setUp();
+    const open = vault.block();
+    /** A wait begun now: what it told, or that it still waits. */
+    const begin = (): (() => boolean | "waiting") => {
+      let answer: boolean | "waiting" = "waiting";
+      void adapter.settle(PATH).then((quiet) => {
+        answer = quiet;
+      });
+      return () => answer;
+    };
+
+    const first = begin();
+    await vi.advanceTimersByTimeAsync(9_000);
+    expect(first()).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(1_100);
+    expect(first()).toBe(false);
+    const next = begin();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(next()).toBe(false);
+
+    open();
+    const free = begin();
+    await vi.advanceTimersByTimeAsync(10);
+    expect(free()).toBe(true);
+    // Busy again: the next wait is as long as the first.
+    const again = vault.block();
+    const busy = begin();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(busy()).toBe("waiting");
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(busy()).toBe(false);
+    again();
+  });
+
+  it("does not wait without a queue the plugin can see", async () => {
+    const { vault, adapter } = setUp();
+    const open = vault.block();
+    vault.hidden = true;
+
+    expect(await adapter.settle(PATH)).toBe(true);
+    open();
+  });
+});
+
+const LINKS = "Neon/Acme/General/Links.md";
+const FROM = "Neon/Acme/General/Old.md";
+const TO = "Neon/Acme/General/New.md";
+
+/** Where each wikilink is in a note's text, as Obsidian's metadata cache reads it. */
+function linksIn(text: string) {
+  return {
+    links: [...text.matchAll(/\[\[([^\]|]*)(\|[^\]]*)?\]\]/g)].map((found) => ({
+      original: found[0],
+      link: found[1]!,
+      position: {
+        start: { offset: found.index },
+        end: { offset: found.index + found[0].length },
+      },
+    })),
+  };
+}
+
+type Changed = (file: obsidian.TFile, text: string, cache: ReturnType<typeof linksIn>) => void;
+
+/**
+ * Obsidian's metadata cache as far as a note's links go: where each wikilink is in the text it
+ * last read of the note, without the byte-order mark it may begin with. It reads a note again a
+ * moment after each write of it, unless `asleep`, and tells of it through its 'changed' event.
+ */
+class FakeIndex {
+  private readonly read = new Map<string, string>();
+  private readonly handlers = new Map<object, Changed>();
+  asleep = false;
+
+  constructor(private readonly vault: FakeVault) {
+    for (const [path, text] of vault.texts) this.read.set(path, text.replace(/^\uFEFF/, ""));
+    vault.on("modify", (file) => {
+      setTimeout(() => {
+        if (!this.asleep) this.index(file);
+      }, 5);
+    });
+  }
+
+  getFileCache(file: obsidian.TFile) {
+    const text = this.read.get(file.path);
+    return text === undefined ? null : linksIn(text);
+  }
+
+  on(name: string, handler: Changed): object {
+    const ref = { name };
+    if (name === "changed") this.handlers.set(ref, handler);
+    return ref;
+  }
+
+  offref(ref: object): void {
+    this.handlers.delete(ref);
+  }
+
+  getFirstLinkpathDest(): null {
+    return null;
+  }
+
+  fileToLinktext(): string {
+    return "New";
+  }
+
+  /** Reads the note as its file has it now, and tells of it. */
+  index(file: obsidian.TFile): void {
+    const text = this.vault.texts.get(file.path)!.replace(/^\uFEFF/, "");
+    this.read.set(file.path, text);
+    for (const handler of this.handlers.values()) handler(file, text, linksIn(text));
+  }
+}
+
+/**
+ * The adapter over a vault whose note at LINKS names FROM, moved to TO, as Obsidian read it:
+ * `text`. `before` sets the vault up before the plugin starts.
+ */
+function linking(text = "See [[Old]].\n", before?: (vault: FakeVault) => void) {
+  const vault = new FakeVault({ [PATH]: "How the team works.\n", [LINKS]: text, [TO]: "" });
+  before?.(vault);
+  const marks = new SavingMarks(vault as never, timers, Date.now, new WeakSet());
+  marks.watch(() => undefined);
+  const index = new FakeIndex(vault);
+  const app = { vault, workspace: { getLeavesOfType: () => [] }, metadataCache: index };
+  const adapter = new ObsidianVault(app as never, marks, timers);
+  return { vault, index, adapter, file: vault.files.get(LINKS)! };
+}
+
+describe("a rewrite of a note's links to a note Neon moved", () => {
+  it("waits for the save of its tab, closed while the queue was busy, and rewrites what it wrote", async () => {
+    const { vault, adapter, file } = linking();
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "See [[Old]], typed.\n");
+    const relinking = adapter.relink(LINKS, FROM, TO);
+    open();
+    await relinking;
+    await saving;
+    expect(vault.texts.get(LINKS)).toBe("See [[New]], typed.\n");
+  });
+
+  it("rewrites a link the save of its tab moved, once Obsidian read the note again", async () => {
+    const { vault, adapter, file } = linking();
+
+    const open = vault.block();
+    // Typed above the link: where Obsidian read the link is no longer where it is.
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO);
+    open();
+    await relinking;
+    await saving;
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[New]].\n");
+  });
+
+  it("rewrites a link the save of its tab moved, though the note is written again before Obsidian reads it", async () => {
+    const { vault, index, adapter, file } = linking();
+    index.asleep = true;
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO);
+    open();
+    await saving;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Obsidian reads the file only as it is once written again: never as the save left it.
+    await vault.modify(file, "Typed first, then more. See [[Old]].\n");
+    index.asleep = false;
+    index.index(file);
+    await relinking;
+    expect(vault.texts.get(LINKS)).toBe("Typed first, then more. See [[New]].\n");
+  });
+
+  it("leaves the links, and says so, when Obsidian does not read the note again in time", async () => {
+    vi.useFakeTimers();
+    const { vault, index, adapter, file } = linking();
+    index.asleep = true;
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    open();
+    await vi.advanceTimersByTimeAsync(4_000);
+    await saving;
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[Old]].\n");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await relinking).toMatch(/has not read the note again/);
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[Old]].\n");
+  });
+
+  it("rewrites the links in a note that begins with a byte-order mark, which Obsidian reads without", async () => {
+    const { vault, adapter } = linking("\uFEFFSee [[Old]].\n");
+
+    await adapter.relink(LINKS, FROM, TO);
+    expect(vault.texts.get(LINKS)).toBe("\uFEFFSee [[New]].\n");
+  });
+
+  it("goes ahead on a note Obsidian 1.12 left marked before the plugin started", async () => {
+    // As two writes of it at once leave it, with no write under way since.
+    const { vault, adapter } = linking("See [[Old]].\n", (vault) => {
+      vault.files.get(LINKS)!.saving = true;
+    });
+    await settled(vault);
+
+    await adapter.relink(LINKS, FROM, TO);
+    expect(vault.texts.get(LINKS)).toBe("See [[New]].\n");
+  });
+
+  it("leaves the links, and says why, while the queue stays too busy to tell whether a save of the note is to come", async () => {
+    vi.useFakeTimers();
+    const { vault, adapter } = linking();
+    const open = vault.block();
+
+    const relinking = adapter.relink(LINKS, FROM, TO).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    await vi.advanceTimersByTimeAsync(10_100);
+    expect(await relinking).toMatch(
+      /^Obsidian was too busy to tell whether it was saving the note/,
+    );
+    expect(vault.texts.get(LINKS)).toBe("See [[Old]].\n");
+    open();
+  });
+
+  it("leaves the links while Obsidian 1.13 counts a write of the note that has not joined the queue", async () => {
+    // As another plugin holds the write back before the queue: it would put its text over them.
+    const { vault, adapter, file } = linking();
+    vault.counts = true;
+    file.saving = 1;
+    await settled(vault);
+
+    await expect(adapter.relink(LINKS, FROM, TO)).rejects.toThrow(/still writing the note/);
+    expect(vault.texts.get(LINKS)).toBe("See [[Old]].\n");
   });
 });

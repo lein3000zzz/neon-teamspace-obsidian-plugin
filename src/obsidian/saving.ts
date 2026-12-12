@@ -9,6 +9,13 @@ const PATIENCE = 60_000;
 /** How long a sync waits for it, to tell why a note it left alone waits. */
 const GLANCE = 2_000;
 
+/**
+ * How long a sync waits for it before it writes into a note's file; and, once that was not
+ * enough, until it is seen with nothing to do again.
+ */
+const SETTLE = 10_000;
+const MOMENT = 50;
+
 /** The window's timers, which the tests replace. */
 export interface Timers {
   setTimeout(callback: () => void, ms: number): number;
@@ -65,6 +72,14 @@ function keptStale(): WeakSet<TFile> {
  * and the sync's read may have joined it meanwhile. So a file with a stale mark that the sync
  * read while more work joined the queue behind the read counts as being written, until the
  * queue has nothing to do.
+ *
+ * A save does not mark its note at once, though. As a tab closes, or moves to another note,
+ * Obsidian 1.8.7 to 1.15 takes the editor's text as written, then waits until the queue has done
+ * the work it has now, and only then writes the note, marking it, and joins the queue: behind
+ * whatever joined meanwhile. A write of the sync's that joins then goes first, unmarked, and the
+ * save puts the editor's text over it. So the sync writes into a note's file only once the queue
+ * has had nothing to do for a turn of the event loop: by then each save begun has marked its note
+ * and written it, and none waits for the queue. `quiet` waits for that.
  */
 export class SavingMarks {
   /** The files with a stale mark that a read found work joining the queue behind. */
@@ -76,6 +91,8 @@ export class SavingMarks {
   private readonly ended = new Map<TFile, boolean>();
   private judging = false;
   private stopped = false;
+  /** Whether the last `quiet` gave up, the queue still busy: the next waits a moment only. */
+  private crowded = false;
 
   /**
    * @param stale The files whose mark is stale, which the plugin's earlier runs found too; kept
@@ -138,6 +155,21 @@ export class SavingMarks {
   async unsure(file: TFile): Promise<boolean> {
     if (markOf(file) !== true || this.stale.has(file)) return false;
     return (await this.idle(GLANCE)) && markOf(file) === true && !this.stale.has(file);
+  }
+
+  /**
+   * Waits until no save Obsidian began waits for the adapter's queue before it marks its note and
+   * writes it: true once the queue has had nothing to do for a turn, and a write that joins it
+   * now, in the same turn, goes after every such save. False when the queue still has work after
+   * `SETTLE` milliseconds; once one wait gave up so, the next waits a moment, until the queue is
+   * seen with nothing to do again. True at once without a queue the plugin can see, which it
+   * cannot wait for: the sync writes as it did before.
+   */
+  async quiet(): Promise<boolean> {
+    if (!(this.tail() instanceof Promise)) return true;
+    const free = await this.idle(this.crowded ? MOMENT : SETTLE);
+    this.crowded = !free && !this.stopped;
+    return free;
   }
 
   /** The last of the work the adapter's queue has, outside Obsidian's API; none without one. */

@@ -268,4 +268,52 @@ describe("a note Obsidian marks as being written", function () {
       await mark(path, old ? false : 0);
     }
   });
+
+  it("rewrites the links in a note of the person's own left marked, as a teammate renames the page they name, unless a write of it is counted", async function () {
+    const page = (
+      await neon.mate.client.createPage(
+        neon.workspace,
+        { teamspace_id: neon.general },
+        { title: "Notebook", markdown: "Things to keep.\n" },
+      )
+    ).id;
+    const pulled = await sync();
+    assert.deepEqual(pulled.errors, []);
+    const path = `${neon.paths.root}/General/Notebook.md`;
+    const mine = "Mine/Plans.md";
+    await browser.executeObsidian(async ({ app }, mine) => {
+      if (app.vault.getFolderByPath("Mine") === null) await app.vault.createFolder("Mine");
+      await app.vault.create(mine, "See [[Notebook]].\n");
+    }, mine);
+    await until(
+      () =>
+        browser.executeObsidian(
+          ({ app }, mine, path) => app.metadataCache.resolvedLinks[mine]?.[path] !== undefined,
+          mine,
+          path,
+        ),
+      "Obsidian did not resolve the link.",
+    );
+    const old = await before113();
+    // Up to 1.12, as two writes that overlapped before the plugin started leave the note, until
+    // Obsidian restarts; from 1.13, as a write another plugin holds back before the queue does.
+    await mark(mine, old ? true : 1);
+    try {
+      await neon.mate.client.renamePage(page, "Journal");
+      const renamed = await sync();
+      assert.deepEqual(
+        { errors: renamed.errors, note: await read(mine) },
+        old
+          ? { errors: [], note: "See [[Journal]].\n" }
+          : {
+              errors: [
+                `Could not update the links in ${mine}: Obsidian is still writing the note; its links are left as they are.`,
+              ],
+              note: "See [[Notebook]].\n",
+            },
+      );
+    } finally {
+      await mark(mine, old ? false : 0);
+    }
+  });
 });

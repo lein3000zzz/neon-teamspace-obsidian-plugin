@@ -110,6 +110,42 @@ export class MemoryVault implements VaultAdapter {
   }
 
   /**
+   * The saves that wait for the vault to be done with what it had before they mark their note and
+   * write it, as Obsidian's of a tab closed while its vault is busy: the text each leaves in its
+   * file once the vault is free.
+   */
+  readonly queued = new Map<string, string>();
+  /** Whether the vault stays busy, too long for a write to wait for it. */
+  crowded = false;
+
+  /**
+   * Closes the editor open on a note as Obsidian closes a tab while the vault is busy: the tab
+   * leaves the workspace, and its save waits for the vault, telling nothing of itself, until
+   * `free`, or a write that waits for the vault.
+   */
+  closeQueued(path: string): void {
+    const editor = this.editors.get(path);
+    if (editor !== undefined) this.queued.set(path, editor.buffer);
+    this.editors.delete(path);
+  }
+
+  /** The vault is done with what it had: the saves waiting for it write their notes. */
+  free(): void {
+    for (const [path, text] of this.queued) this.files.set(path, text);
+    this.queued.clear();
+  }
+
+  /** How many times a write waited for the vault. */
+  settles = 0;
+
+  settle(): Promise<boolean> {
+    this.settles += 1;
+    if (this.crowded) return Promise.resolve(false);
+    this.free();
+    return Promise.resolve(true);
+  }
+
+  /**
    * The notes the vault marks as being written with no write under way that it can see, as
    * Obsidian 1.12 and earlier may leave a note after two writes of it at once.
    */

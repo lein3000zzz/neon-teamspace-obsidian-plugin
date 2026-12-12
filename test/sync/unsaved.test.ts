@@ -202,6 +202,79 @@ describe("a note the sync wrote through its editor, whose tab closes as Obsidian
   });
 });
 
+describe("a note whose tab closed during a sync while the vault was busy, its save waiting for the vault", () => {
+  const TYPED = "The first paragraph, typed\n\nThe second paragraph";
+
+  /**
+   * A note the sync reads, clean, then, as it reads the page a teammate added a paragraph to,
+   * the person types into the note and closes its tab while the vault is busy: the tab's save
+   * waits for the vault, unmarked.
+   */
+  async function closedAsTheSyncRuns() {
+    const { h, id, note } = await synced();
+    const editor = h.vault.open(NOTES);
+    h.neon.edit(id, `${TEXT}\n\nA teammate's paragraph`);
+    const markdown = h.neon.pageMarkdown.bind(h.neon);
+    h.neon.pageMarkdown = async (pageId) => {
+      const page = await markdown(pageId);
+      if (h.vault.editors.has(NOTES)) {
+        editor.type(TYPED);
+        h.vault.closeQueued(NOTES);
+      }
+      return page;
+    };
+    return { h, id, note };
+  }
+
+  it("writes nothing until the save wrote the note, and loses neither the typed text nor the teammate's paragraph", async () => {
+    const { h, id } = await closedAsTheSyncRuns();
+
+    const first = await h.engine.sync();
+    // The vault frees up, and the saves still waiting for it write their notes.
+    h.vault.free();
+
+    expect(first.errors).toEqual([]);
+    expect(first.pulled).toEqual([]);
+    expect(first.conflicts).toEqual([]);
+    expect(first.waiting).toEqual([NOTES]);
+    expect(h.vault.settles).toBeGreaterThan(0);
+    expect(h.vault.text(NOTES)).toBe(TYPED);
+
+    const second = await h.engine.sync();
+    expect(second.errors).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+    expect(h.neon.textOf(id)).toBe(`${TYPED}\n\nA teammate's paragraph`);
+    expect(h.vault.text(NOTES)).toBe(`${TYPED}\n\nA teammate's paragraph\n`);
+    const third = await h.engine.sync();
+    expect([third.errors, third.pulled, third.pushed, third.conflicts]).toEqual([[], [], [], []]);
+  });
+
+  it("waits, and the sync says why, while the vault stays too busy to tell", async () => {
+    const { h, id, note } = await closedAsTheSyncRuns();
+    h.vault.crowded = true;
+    const edits = h.neon.count("editMarkdown");
+
+    const first = await h.engine.sync();
+
+    expect(first.errors).toEqual([]);
+    expect(first.pulled).toEqual([]);
+    expect(first.pushed).toEqual([]);
+    expect(first.waiting).toEqual([NOTES]);
+    expect(first.saving).toEqual([{ path: NOTES, why: "busy" }]);
+    expect(h.neon.count("editMarkdown")).toBe(edits);
+    expect(h.vault.text(NOTES)).toBe(note);
+
+    h.vault.crowded = false;
+    h.vault.free();
+    const second = await h.engine.sync();
+    expect(second.errors).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+    expect(second.saving).toEqual([]);
+    expect(h.neon.textOf(id)).toBe(`${TYPED}\n\nA teammate's paragraph`);
+    expect(h.vault.text(NOTES)).toBe(`${TYPED}\n\nA teammate's paragraph\n`);
+  });
+});
+
 describe("a note the vault marks as being written, though it cannot tell whether it is", () => {
   it("waits, and the sync says why, until the vault can tell", async () => {
     const { h, id } = await synced();

@@ -1,18 +1,46 @@
-import { MarkdownView, TFile, TFolder, normalizePath, type App, type Editor } from "obsidian";
+import {
+  MarkdownView,
+  TFile,
+  TFolder,
+  normalizePath,
+  type App,
+  type CachedMetadata,
+  type Editor,
+  type EventRef,
+  type MetadataCache,
+} from "obsidian";
 
 import { matchLink, type LinkResolver } from "../sync/links";
 import type { FolderListing, OpenNote, TextChange, VaultAdapter } from "../sync/vault";
-import type { SavingMarks } from "./saving";
+import type { SavingMarks, Timers } from "./saving";
+
+/** How long a rewrite of a note's links waits for Obsidian to read the note again. */
+const REREAD = 5_000;
+/** How many times it reads the note to rewrite them, the note written meanwhile each time. */
+const RELINK_TRIES = 3;
+
+/** A link to rewrite: where it is in the note's text, as Obsidian read it. */
+interface LinkEdit {
+  from: number;
+  to: number;
+  original: string;
+  text: string;
+}
 
 /** The vault through Obsidian's Vault and FileManager APIs, and open notes through their editors. */
 export class ObsidianVault implements VaultAdapter {
   /**
    * @param marks Obsidian's marks on the files it writes, as the plugin judges them; without,
    *   every mark set is heeded.
+   * @param timers The window's timers, unless a test gives its own.
    */
   constructor(
     private readonly app: App,
     private readonly marks?: SavingMarks,
+    private readonly timers: Timers = {
+      setTimeout: (callback, ms) => window.setTimeout(callback, ms),
+      clearTimeout: (id) => window.clearTimeout(id),
+    },
   ) {}
 
   private file(path: string): TFile | null {
@@ -119,10 +147,74 @@ export class ObsidianVault implements VaultAdapter {
     const target = this.file(to);
     if (file === null || target === null) return;
     const cache = this.app.metadataCache;
-    const found = cache.getFileCache(file);
-    const edits: Array<{ from: number; to: number; original: string; text: string }> = [];
+    if (this.linkEdits(source, from, target, cache.getFileCache(file)).length === 0) return;
+    const readings = new Readings(cache, file, this.timers);
+    try {
+      for (let tries = 0; tries < RELINK_TRIES; tries += 1) {
+        // As for any write into a note's file: once a save Obsidian began wrote it, else the save
+        // would put its own text over the links. A write of the note that Obsidian 1.13 on still
+        // counts then waits before the queue, as another plugin holds it back, and would do the
+        // same. Up to 1.12 the mark may stay set with no write under way, until Obsidian
+        // restarts, and the links are rewritten once only: they are rewritten.
+        if (!(await this.settle(source)))
+          throw new Error(
+            "Obsidian was too busy to tell whether it was saving the note; its links are left as they are.",
+          );
+        if (counted(file))
+          throw new Error("Obsidian is still writing the note; its links are left as they are.");
+        const moved = await this.rewriteLinks(file, source, from, target, readings);
+        if (moved === null) return;
+        // Written since Obsidian read it, as by the save: where it read the links, they may no
+        // longer be. Once it read the note again, it tells where they are.
+        if (!(await readings.until(moved, REREAD))) break;
+      }
+    } finally {
+      readings.stop();
+    }
+    throw new Error(
+      "Obsidian has not read the note again since it changed; its links are left as they are.",
+    );
+  }
+
+  /**
+   * Rewrites the links in the note's file, where Obsidian read them: null once done, or, when a
+   * link is not where Obsidian read it, the note's text, written meanwhile, and none is rewritten.
+   */
+  private async rewriteLinks(
+    file: TFile,
+    source: string,
+    from: string,
+    target: TFile,
+    readings: Readings,
+  ): Promise<string | null> {
+    let moved: string | null = null;
+    await this.app.vault.process(file, (data) => {
+      // Obsidian reads a note without the byte-order mark it may begin with.
+      const mark = data.startsWith("\uFEFF") ? 1 : 0;
+      const text = data.slice(mark);
+      const edits = this.linkEdits(source, from, target, readings.of(text));
+      if (edits.some((edit) => text.slice(edit.from, edit.to) !== edit.original)) {
+        moved = text;
+        return data;
+      }
+      let out = text;
+      for (const edit of edits.sort((a, b) => b.from - a.from))
+        out = `${out.slice(0, edit.from)}${edit.text}${out.slice(edit.to)}`;
+      return `${data.slice(0, mark)}${out}`;
+    });
+    return moved;
+  }
+
+  /** The wikilinks Obsidian found in a note that named the note moved, and name nothing now. */
+  private linkEdits(
+    source: string,
+    from: string,
+    target: TFile,
+    found: CachedMetadata | null,
+  ): LinkEdit[] {
+    const cache = this.app.metadataCache;
+    const edits: LinkEdit[] = [];
     for (const ref of [...(found?.links ?? []), ...(found?.embeds ?? [])]) {
-      // Wikilinks alone, that named the note moved and name nothing now.
       const wiki = /^(!?)\[\[[^\]]*?(\|[^\]]*)?\]\]$/.exec(ref.original);
       if (wiki === null) continue;
       const hash = ref.link.indexOf("#");
@@ -138,15 +230,7 @@ export class ObsidianVault implements VaultAdapter {
         text,
       });
     }
-    if (edits.length === 0) return;
-    await this.app.vault.process(file, (data) => {
-      let out = data;
-      for (const edit of edits.sort((a, b) => b.from - a.from)) {
-        if (out.slice(edit.from, edit.to) !== edit.original) continue;
-        out = `${out.slice(0, edit.from)}${edit.text}${out.slice(edit.to)}`;
-      }
-      return out;
-    });
+    return edits;
   }
 
   writing(path: string): boolean {
@@ -158,6 +242,11 @@ export class ObsidianVault implements VaultAdapter {
     if (this.marks !== undefined) return this.marks.writing(file);
     const saving: unknown = (file as unknown as { saving?: unknown }).saving;
     return saving === true || (typeof saving === "number" && saving > 0);
+  }
+
+  async settle(path: string): Promise<boolean> {
+    if (this.marks === undefined || this.file(path) === null) return true;
+    return this.marks.quiet();
   }
 
   async unsure(path: string): Promise<boolean> {
@@ -232,6 +321,65 @@ function editorNote(view: MarkdownView, path: string): OpenNote {
       return true;
     },
   };
+}
+
+/**
+ * What Obsidian read a note as, from the moment these are made: a moment after each write of the
+ * note, it reads the file as it is then, and tells where the links are in the text it read
+ * through its metadata cache's 'changed' event. Until it has, its cache has them where they were
+ * in the text before.
+ */
+class Readings {
+  private last: { text: string; found: CachedMetadata } | null = null;
+  private heard: (() => void) | null = null;
+  private readonly ref: EventRef;
+
+  constructor(
+    private readonly cache: MetadataCache,
+    private readonly file: TFile,
+    private readonly timers: Timers,
+  ) {
+    this.ref = cache.on("changed", (changed, text, found) => {
+      if (changed !== file) return;
+      this.last = { text, found };
+      this.heard?.();
+    });
+  }
+
+  /** Where the links are in the text: as Obsidian told it read the text, else as its cache has. */
+  of(text: string): CachedMetadata | null {
+    return this.last?.text === text ? this.last.found : this.cache.getFileCache(this.file);
+  }
+
+  /**
+   * Whether Obsidian read the note as the text, or read it again, within `ms` milliseconds: as a
+   * write after the text's comes before Obsidian reads it, it may never read the text itself.
+   */
+  until(text: string, ms: number): Promise<boolean> {
+    if (this.last?.text === text) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const done = (read: boolean): void => {
+        this.timers.clearTimeout(id);
+        this.heard = null;
+        resolve(read);
+      };
+      const id = this.timers.setTimeout(() => done(false), ms);
+      this.heard = () => done(true);
+    });
+  }
+
+  stop(): void {
+    this.cache.offref(this.ref);
+  }
+}
+
+/**
+ * Whether Obsidian counts a write of the file under way: from 1.13, its mark, outside its API, is
+ * how many there are. Up to 1.12 it is true or false, and may stay true with none.
+ */
+function counted(file: TFile): boolean {
+  const saving: unknown = (file as unknown as { saving?: unknown }).saving;
+  return typeof saving === "number" && saving > 0;
 }
 
 function parentOf(path: string): string {

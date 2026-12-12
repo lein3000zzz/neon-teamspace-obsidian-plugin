@@ -96,11 +96,23 @@ describe("the Neon panel", function () {
     const tab = browser.$(`.workspace-tab-header[data-type="${PANEL_VIEW}"]`);
     await tab.click();
     await until(panelShown, "The panel's tab was clicked, but it says it is not shown.");
-    const events = (await recorded()).map((entry) => entry.event);
+    // Obsidian fires them a moment after the tab shows, not as the click is handled: on a slower
+    // machine the first look can come before them.
+    const events: string[] = [];
+    const told = () => events.includes("layout-change") || events.includes("active-leaf-change");
+    await browser
+      .waitUntil(
+        async () => {
+          events.push(...(await recorded()).map((entry) => entry.event));
+          return told();
+        },
+        { timeout: 5_000, interval: 100 },
+      )
+      .catch(() => undefined);
     console.log(`Revealing the panel's tab: ${JSON.stringify(events)}`);
     assert.ok(
-      events.includes("layout-change") || events.includes("active-leaf-change"),
-      `Neither layout-change nor active-leaf-change came: ${JSON.stringify(events)}`,
+      told(),
+      `Neither layout-change nor active-leaf-change came within 5 s: ${JSON.stringify(events)}`,
     );
     await until(
       async () => (await panelRows("local")).some((row) => row.name === "Handbook"),
