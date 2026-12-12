@@ -4,7 +4,9 @@
  * sync's, and saves it to the file 2 s after the last; meanwhile the editor's text is the note's,
  * which a sync sends, and writes through. As Obsidian saves it, it takes the editor's text as
  * written before the file has it. Each test holds back Obsidian's saves of the note while it
- * syncs, so that the editor's text is not in the file yet, however long the sync takes.
+ * syncs, so that the editor's text is not in the file yet, however long the sync takes. As a tab
+ * moves to another note, Obsidian saves the note it leaves; before 1.15 it empties the editor
+ * first, and a tab whose save is under way moves on at once.
  */
 
 import assert from "node:assert/strict";
@@ -14,6 +16,7 @@ import { after, before, describe, it } from "mocha";
 
 import { edit, seed, text, type Seed } from "../support/neon";
 import {
+  clearNotices,
   connect,
   cursorAfter,
   editorText,
@@ -22,6 +25,7 @@ import {
   sync,
   type,
   until,
+  version,
 } from "../support/obsidian";
 import { NeonProxy } from "../support/proxy";
 
@@ -92,6 +96,12 @@ function viewData(path: string): Promise<string | null> {
     }
     return null;
   }, path);
+}
+
+/** Whether the Obsidian running is older than 1.15, whose tabs wait for a save under way. */
+async function before115(): Promise<boolean> {
+  const [major = 0, minor = 0] = (await version()).split(".").map(Number);
+  return major < 1 || (major === 1 && minor < 15);
 }
 
 /** Holds back each write of a note to its file through the vault, as a slow disk would. */
@@ -265,5 +275,91 @@ describe("a note open in the editor, before Obsidian saves it", function () {
     await until(async () => (await read(path)) === pulled, "Obsidian did not save the note.");
     const last = await sync();
     assert.deepEqual([last.errors, last.pulled, last.pushed, last.conflicts], [[], [], [], []]);
+  });
+
+  it("sends nothing of an editor Obsidian emptied to leave its note, when the write failed", async function () {
+    const path = neon.paths.palette;
+    const other = neon.paths.handbook;
+    const note = await show(path);
+    const page = await text(neon.mate, neon.pages.palette);
+    await hold(path);
+    try {
+      await cursorAfter(path, "The colours we use.");
+      await type(" Typed now.", 20);
+      const typed = (await editorText(path))!;
+      // The tab moves to another note, and Obsidian's write of this one fails, as on a full disk.
+      const left = await browser.executeObsidian(
+        async ({ app, obsidian }, path, other) => {
+          const vault = app.vault;
+          const modify = vault.modify.bind(vault);
+          vault.modify = (file, data, options) =>
+            file.path === path
+              ? Promise.reject(new Error("ENOSPC: no space left on device"))
+              : modify(file, data, options);
+          try {
+            const leaf = app.workspace
+              .getLeavesOfType("markdown")
+              .find(
+                (each) =>
+                  each.view instanceof obsidian.MarkdownView && each.view.file?.path === path,
+              );
+            if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
+            await leaf.openFile(vault.getFileByPath(other)!).catch(() => undefined);
+            const view = leaf.view as unknown as {
+              file?: { path: string } | null;
+              data?: unknown;
+              editor: { getValue(): string };
+            };
+            return {
+              file: view.file?.path ?? null,
+              editor: view.editor.getValue(),
+              data: view.data ?? null,
+            };
+          } finally {
+            delete (vault as { modify?: unknown }).modify;
+          }
+        },
+        path,
+        other,
+      );
+      const since = proxy.seen.length;
+      const outcome = await sync();
+      const result = {
+        errors: outcome.errors,
+        pushed: outcome.pushed.filter((change) => change.path === path),
+        sent: proxy.seen
+          .slice(since)
+          .filter((request) => !request.startsWith("GET ") && request.includes(neon.pages.palette)),
+        file: await read(path),
+      };
+      const now = await text(neon.mate, neon.pages.palette);
+      if (await before115()) {
+        // Emptied before the write, and left so on the note: the file is the note, unchanged.
+        assert.deepEqual(left, { file: path, editor: "", data: null });
+        assert.deepEqual(result, { errors: [], pushed: [], sent: [], file: note });
+        assert.equal(now, page);
+      } else {
+        // Obsidian 1.15 empties the editor once the write is done: the typed text is the note's.
+        assert.deepEqual(left, { file: path, editor: typed, data: typed });
+        assert.deepEqual([result.errors, result.pushed], [[], [{ kind: "merged", path }]]);
+        assert.ok(now.includes("The colours we use. Typed now."), now);
+      }
+    } finally {
+      // The note's text back in an editor left empty, which Obsidian would save over the file.
+      await browser.executeObsidian(async ({ app, obsidian }, path) => {
+        for (const leaf of app.workspace.getLeavesOfType("markdown")) {
+          const view = leaf.view;
+          if (!(view instanceof obsidian.MarkdownView) || view.file?.path !== path) continue;
+          if ((view as unknown as { data?: unknown }).data === null)
+            view.editor.setValue(await app.vault.read(view.file));
+        }
+      }, path);
+      await until(
+        async () => (await viewData(path)) !== null,
+        "Obsidian did not take the editor's text as its view's data.",
+      );
+      await release(path);
+      await clearNotices();
+    }
   });
 });

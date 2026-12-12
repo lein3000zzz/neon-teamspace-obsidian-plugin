@@ -22,8 +22,9 @@ export interface TextChange {
  * editor, so the cursor, the selection and folded sections stay where they were. An editor that
  * has not loaded the note yet holds none of it: as Obsidian opens a note in a tab, or reopens its
  * tabs as it starts, the tab is on the note a moment before it has read it, its editor empty or
- * still holding the note it showed before. Its text is then not the note's, and nothing goes
- * through it: `editorText` tells.
+ * still holding the note it showed before. Nor does an editor Obsidian emptied to leave the note,
+ * whose write failed, which leaves the tab on the note, empty. Its text is then not the note's,
+ * and nothing goes through it: `editorText` tells.
  */
 export interface OpenNote {
   /** The text in the editor now, or null while it holds none of the note's. */

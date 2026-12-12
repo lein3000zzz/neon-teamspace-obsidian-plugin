@@ -164,7 +164,11 @@ export class ObsidianVault implements VaultAdapter {
  * its editor empty. As it saves, it takes the editor's text as written, and writes it to the file
  * after, its `saving` true until the file has it. The view's `data` is not that text: Obsidian
  * sets it to the editor's text 10 ms after each change to it, the person's or the sync's, and
- * saves it to the file only 2 s after the last.
+ * saves it to the file only 2 s after the last. That data is null only before the view has read
+ * its note, and once Obsidian emptied the editor to leave the note: as a tab moves to another
+ * note, Obsidian 1.8.7 to 1.14 empties the editor and forgets what it read before it writes the
+ * note, and should the write fail, puts back what it read and stays on the note, its editor empty
+ * and its data null until the editor changes.
  */
 function editorNote(view: MarkdownView, path: string): OpenNote {
   /** The text the view last read or wrote, while it is on the note and has read it. */
@@ -176,7 +180,9 @@ function editorNote(view: MarkdownView, path: string): OpenNote {
   };
   const holding = (): Editor | null => {
     const editor = view.editor as Editor | undefined;
-    return saved() === null || editor === undefined ? null : editor;
+    // Emptied to leave the note, and left on it as the write failed: the file still has the note.
+    const emptied = (view.data as string | null) === null;
+    return saved() === null || emptied || editor === undefined ? null : editor;
   };
   return {
     text: () => holding()?.getValue() ?? null,

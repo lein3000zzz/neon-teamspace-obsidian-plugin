@@ -114,6 +114,23 @@ describe("a note open in an editor", () => {
     expect(open.editor!.getValue()).toBe("");
   });
 
+  it("has no text once Obsidian emptied its editor to leave it, and the write failed", async () => {
+    // Obsidian 1.8.7 to 1.14, as the tab moves on: it empties the editor, and forgets what it
+    // read, before it writes the note; the write fails, it puts back what it read, not the
+    // editor's text, and the tab stays on the note.
+    const open = view({ editor: "" });
+    open.data = null;
+    const vault = vaultWith([open]);
+    const note = vault.openNote(PATH)!;
+
+    expect(note.text()).toBeNull();
+    expect(note.saved()).toBe(TEXT);
+    expect(await editorText(vault, PATH, note)).toBeNull();
+    expect(note.apply([{ from: 0, to: 0, text: "Neon's text\n" }])).toBe(false);
+    expect(open.editor!.transactions).toEqual([]);
+    expect(open.editor!.getValue()).toBe("");
+  });
+
   it("is not the text a tab still holds of the note it showed before", async () => {
     // A tab that showed another note, on this one now, before it has read it.
     const open = view({ saved: "Another note's text\n", editor: "Another note's text\n" });
