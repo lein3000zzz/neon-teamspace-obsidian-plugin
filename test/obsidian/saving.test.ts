@@ -673,6 +673,58 @@ function linksIn(text: string) {
   };
 }
 
+type Changed = (file: obsidian.TFile, text: string, cache: ReturnType<typeof linksIn>) => void;
+
+/**
+ * Obsidian's metadata cache as far as a note's links go: where each wikilink is in the text it
+ * last read of the note, without the byte-order mark it may begin with. It reads a note again a
+ * moment after each write of it, unless `asleep`, and tells of it through its 'changed' event.
+ */
+class FakeIndex {
+  private readonly read = new Map<string, string>();
+  private readonly handlers = new Map<object, Changed>();
+  asleep = false;
+
+  constructor(private readonly vault: FakeVault) {
+    for (const [path, text] of vault.texts) this.read.set(path, text.replace(/^\uFEFF/, ""));
+    vault.on("modify", (file) => {
+      setTimeout(() => {
+        if (!this.asleep) this.index(file);
+      }, 5);
+    });
+  }
+
+  getFileCache(file: obsidian.TFile) {
+    const text = this.read.get(file.path);
+    return text === undefined ? null : linksIn(text);
+  }
+
+  on(name: string, handler: Changed): object {
+    const ref = { name };
+    if (name === "changed") this.handlers.set(ref, handler);
+    return ref;
+  }
+
+  offref(ref: object): void {
+    this.handlers.delete(ref);
+  }
+
+  getFirstLinkpathDest(): null {
+    return null;
+  }
+
+  fileToLinktext(): string {
+    return "New";
+  }
+
+  /** Reads the note as its file has it now, and tells of it. */
+  index(file: obsidian.TFile): void {
+    const text = this.vault.texts.get(file.path)!.replace(/^\uFEFF/, "");
+    this.read.set(file.path, text);
+    for (const handler of this.handlers.values()) handler(file, text, linksIn(text));
+  }
+}
+
 /**
  * The adapter over a vault whose note at LINKS names FROM, moved to TO, as Obsidian read it:
  * `text`. `before` sets the vault up before the plugin starts.
@@ -682,17 +734,10 @@ function linking(text = "See [[Old]].\n", before?: (vault: FakeVault) => void) {
   before?.(vault);
   const marks = new SavingMarks(vault as never, timers, Date.now, new WeakSet());
   marks.watch(() => undefined);
-  const app = {
-    vault,
-    workspace: { getLeavesOfType: () => [] },
-    metadataCache: {
-      getFileCache: () => linksIn(text),
-      getFirstLinkpathDest: () => null,
-      fileToLinktext: () => "New",
-    },
-  };
-  const adapter = new ObsidianVault(app as never, marks);
-  return { vault, adapter, file: vault.files.get(LINKS)! };
+  const index = new FakeIndex(vault);
+  const app = { vault, workspace: { getLeavesOfType: () => [] }, metadataCache: index };
+  const adapter = new ObsidianVault(app as never, marks, timers);
+  return { vault, index, adapter, file: vault.files.get(LINKS)! };
 }
 
 describe("a rewrite of a note's links to a note Neon moved", () => {
@@ -706,6 +751,64 @@ describe("a rewrite of a note's links to a note Neon moved", () => {
     await relinking;
     await saving;
     expect(vault.texts.get(LINKS)).toBe("See [[New]], typed.\n");
+  });
+
+  it("rewrites a link the save of its tab moved, once Obsidian read the note again", async () => {
+    const { vault, adapter, file } = linking();
+
+    const open = vault.block();
+    // Typed above the link: where Obsidian read the link is no longer where it is.
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO);
+    open();
+    await relinking;
+    await saving;
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[New]].\n");
+  });
+
+  it("rewrites a link the save of its tab moved, though the note is written again before Obsidian reads it", async () => {
+    const { vault, index, adapter, file } = linking();
+    index.asleep = true;
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO);
+    open();
+    await saving;
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    // Obsidian reads the file only as it is once written again: never as the save left it.
+    await vault.modify(file, "Typed first, then more. See [[Old]].\n");
+    index.asleep = false;
+    index.index(file);
+    await relinking;
+    expect(vault.texts.get(LINKS)).toBe("Typed first, then more. See [[New]].\n");
+  });
+
+  it("leaves the links, and says so, when Obsidian does not read the note again in time", async () => {
+    vi.useFakeTimers();
+    const { vault, index, adapter, file } = linking();
+    index.asleep = true;
+
+    const open = vault.block();
+    const saving = vault.closeTab(file, "Typed first. See [[Old]].\n");
+    const relinking = adapter.relink(LINKS, FROM, TO).then(
+      () => null,
+      (error: Error) => error.message,
+    );
+    open();
+    await vi.advanceTimersByTimeAsync(4_000);
+    await saving;
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[Old]].\n");
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(await relinking).toMatch(/has not read the note again/);
+    expect(vault.texts.get(LINKS)).toBe("Typed first. See [[Old]].\n");
+  });
+
+  it("rewrites the links in a note that begins with a byte-order mark, which Obsidian reads without", async () => {
+    const { vault, adapter } = linking("\uFEFFSee [[Old]].\n");
+
+    await adapter.relink(LINKS, FROM, TO);
+    expect(vault.texts.get(LINKS)).toBe("\uFEFFSee [[New]].\n");
   });
 
   it("goes ahead on a note Obsidian 1.12 left marked before the plugin started", async () => {
