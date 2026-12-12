@@ -35,7 +35,12 @@ export interface OpenNote {
    * the note.
    */
   saved(): string | null;
-  /** Whether the editor is writing its text to the file now: the file is to have `saved()`. */
+  /**
+   * Whether the editor is writing its text to the file now: the file is to have `saved()`.
+   * Nothing goes into the editor meanwhile, as it may never reach the file: as a tab moves to
+   * another note, Obsidian empties the editor once the write is done, or before 1.15 loads the
+   * other note into it at once.
+   */
   saving(): boolean;
   /**
    * Makes the changes in one step; each names a range of the text `text()` gives. False, with

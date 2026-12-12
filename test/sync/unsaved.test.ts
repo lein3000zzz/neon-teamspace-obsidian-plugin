@@ -84,3 +84,53 @@ describe("a note the person emptied in its editor, before Obsidian saves it", ()
     expect(h.neon.textOf(id)).toBe("");
   });
 });
+
+describe("a note whose editor Obsidian saves as its tab moves to another note", () => {
+  it("takes nothing through the editor, whose text Obsidian drops once it wrote the file", async () => {
+    const { h, id, note } = await synced();
+    const editor = h.vault.open(NOTES);
+    editor.type(`${note}\nTyped here\n`);
+    h.neon.edit(id, "The first paragraph, edited\n\nThe second paragraph");
+    // Obsidian takes the typed text as written, and writes it to the file after.
+    editor.beginSave();
+
+    const first = await h.engine.sync();
+
+    expect(first.errors).toEqual([]);
+    expect(first.conflicts).toEqual([]);
+    expect(first.waiting).toEqual([NOTES]);
+    expect(editor.applied).toEqual([]);
+    // The file has what Obsidian took, and the tab shows the other note.
+    editor.endSave();
+    h.vault.editors.delete(NOTES);
+    const second = await h.engine.sync();
+
+    expect(second.errors).toEqual([]);
+    expect(second.conflicts).toEqual([]);
+    expect(h.vault.text(NOTES)).toBe(
+      "The first paragraph, edited\n\nThe second paragraph\n\nTyped here\n",
+    );
+    expect(h.neon.textOf(id)).toBe(
+      "The first paragraph, edited\n\nThe second paragraph\n\nTyped here",
+    );
+    expect((await h.engine.sync()).conflicts).toEqual([]);
+  });
+
+  it("takes no conflict's older text until Obsidian saved it", async () => {
+    const { h, id } = await synced("Version one");
+    h.neon.edit(id, "Version two");
+    await h.engine.sync();
+    await h.vault.write(NOTES, "Version one\n");
+    await h.engine.sync();
+    const [conflict] = await h.engine.conflicts();
+    const editor = h.vault.open(NOTES);
+    editor.beginSave();
+
+    await expect(h.engine.acceptStale(conflict!.id)).rejects.toThrow(/being saved/);
+    expect(editor.applied).toEqual([]);
+    expect(await h.engine.conflicts()).toHaveLength(1);
+    editor.endSave();
+    await h.engine.acceptStale(conflict!.id);
+    expect(editor.text()).toBe("Version one\n");
+  });
+});

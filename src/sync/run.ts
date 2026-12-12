@@ -620,8 +620,8 @@ export class Run {
   /**
    * Writes a note: through the editor when one has it open, by the changes alone, else into the
    * file. With `expected`, only over that text; false when the note changed since. Nothing is
-   * written into a note whose editor has not loaded it yet, through the editor or into the file
-   * under it: false, as for a note that changed, and the next sync writes it.
+   * written into a note whose editor has not loaded it yet, or is saving, through the editor or
+   * into the file under it: false, as for a note that changed, and the next sync writes it.
    */
   private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
     const { vault, own } = this.ctx;
@@ -629,6 +629,10 @@ export class Run {
     if (open !== null) {
       // Only where no note is: a note open in an editor is one.
       if (expected === null) return false;
+      // What goes into an editor as it saves may never reach the file: Obsidian empties the
+      // editor once it wrote the text it took, as its tab moves to another note, or before 1.15
+      // loads that note into it at once.
+      if (open.saving()) return false;
       const current = await editorText(vault, path, open);
       // Not loaded yet, or changed since: the changes are worked out on the text it has now.
       if (current === null || open.text() !== current) return false;

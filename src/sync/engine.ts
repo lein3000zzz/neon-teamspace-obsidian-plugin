@@ -598,6 +598,9 @@ export class SyncEngine {
     const text = await vault.read(conflict.copy);
     if (text === null) throw new Error(`Your version is gone from ${conflict.copy}.`);
     const open = vault.openNote(record.path);
+    // What goes into an editor as Obsidian saves it may never reach the file.
+    if (open?.saving() === true)
+      throw new Error(`${record.path} is being saved. Try again in a moment.`);
     const typed = open === null ? null : await editorText(vault, record.path, open);
     if (open !== null && typed === null)
       throw new Error(`${record.path} is still loading in its editor. Try again in a moment.`);

@@ -37,9 +37,12 @@ interface Inside {
   neonHeld?: () => void;
 }
 
-/** What the window keeps of the writes of a note held back: each one's go-ahead. */
+/** What the window keeps of the writes of a note held back, and of a tab moving on. */
 interface Held {
+  /** Each write's go-ahead. */
   neonWrites?: Array<() => void>;
+  /** The opening of the note a tab moves to. */
+  neonOpening?: Promise<unknown>;
 }
 
 /** Opens a note in the editor, and waits until it shows the note's text, which it gives. */
@@ -72,19 +75,80 @@ async function hold(path: string): Promise<void> {
   }, path);
 }
 
-/** Lets Obsidian save the editor open on a note again, and saves it. */
+/** Lets Obsidian save its editors again, wherever their tabs went, and saves the one on a note. */
 async function release(path: string): Promise<void> {
   await browser.executeObsidian(async ({ app, obsidian }, path) => {
     for (const leaf of app.workspace.getLeavesOfType("markdown")) {
       const view = leaf.view;
-      if (!(view instanceof obsidian.MarkdownView) || view.file?.path !== path) continue;
+      if (!(view instanceof obsidian.MarkdownView)) continue;
       const inside = view as unknown as Inside;
       if (inside.neonHeld !== undefined) inside.requestSave = inside.neonHeld;
       delete inside.neonHeld;
-      await view.save();
-      return;
+      if (view.file?.path === path) await view.save();
     }
   }, path);
+}
+
+/** Puts text into the editor open on a note right after `after`, as the person types it. */
+async function insert(path: string, after: string, text: string): Promise<string> {
+  return browser.executeObsidian(
+    ({ app, obsidian }, path, after, text) => {
+      for (const leaf of app.workspace.getLeavesOfType("markdown")) {
+        const view = leaf.view;
+        if (!(view instanceof obsidian.MarkdownView) || view.file?.path !== path) continue;
+        const at = view.editor.getValue().indexOf(after);
+        if (at < 0) throw new Error(`No "${after}" in ${path}.`);
+        view.editor.replaceRange(text, view.editor.offsetToPos(at + after.length));
+        return view.editor.getValue();
+      }
+      throw new Error(`No editor open on ${path}.`);
+    },
+    path,
+    after,
+    text,
+  );
+}
+
+/** Starts Obsidian's save of the editor open on a note, as it does 2 s after the last change. */
+async function startSave(path: string): Promise<void> {
+  await browser.executeObsidian(({ app, obsidian }, path) => {
+    for (const leaf of app.workspace.getLeavesOfType("markdown")) {
+      const view = leaf.view;
+      if (view instanceof obsidian.MarkdownView && view.file?.path === path) {
+        void view.save();
+        return;
+      }
+    }
+    throw new Error(`No editor open on ${path}.`);
+  }, path);
+}
+
+/** Opens another note in the tab of a note, as the person does, without waiting for it. */
+async function moveTab(path: string, other: string): Promise<void> {
+  await browser.executeObsidian(
+    ({ app, obsidian }, path, other) => {
+      const leaf = app.workspace
+        .getLeavesOfType("markdown")
+        .find(
+          (each) => each.view instanceof obsidian.MarkdownView && each.view.file?.path === path,
+        );
+      if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
+      (window as unknown as Held).neonOpening = leaf
+        .openFile(app.vault.getFileByPath(other)!)
+        .catch(() => undefined);
+    },
+    path,
+    other,
+  );
+}
+
+/** Waits until the tab `moveTab` moved shows the other note. */
+async function moved(other: string): Promise<void> {
+  await browser.executeObsidian(async () => {
+    await (window as unknown as Held).neonOpening;
+  });
+  const note = await read(other);
+  await until(async () => (await editorText(other)) === note, "The tab did not move on.");
 }
 
 /** The data of the view open on a note: Obsidian sets it to the editor's text. */
@@ -104,25 +168,37 @@ async function before115(): Promise<boolean> {
   return major < 1 || (major === 1 && minor < 15);
 }
 
-/** Holds back each write of a note to its file through the vault, as a slow disk would. */
+/**
+ * Holds back Obsidian's next write of a note to its file, as a slow disk would: the vault waits on
+ * its adapter, with the file marked as being written, until `releaseWrites`.
+ */
 async function holdWrites(path: string): Promise<void> {
   await browser.executeObsidian(({ app }, path) => {
-    const vault = app.vault;
-    const modify = vault.modify.bind(vault);
+    const adapter = app.vault.adapter;
+    const write = adapter.write.bind(adapter);
     const held = window as unknown as Held;
     held.neonWrites = [];
-    vault.modify = async (file, data, options) => {
-      if (file.path === path) await new Promise<void>((done) => held.neonWrites?.push(done));
-      return modify(file, data, options);
+    let next = true;
+    adapter.write = async (file, data, options) => {
+      if (next && file === path) {
+        next = false;
+        await new Promise<void>((done) => held.neonWrites?.push(done));
+      }
+      return write(file, data, options);
     };
   }, path);
+}
+
+/** Whether a write `holdWrites` holds back waits now. */
+function writesHeld(): Promise<boolean> {
+  return browser.execute(() => ((window as unknown as Held).neonWrites?.length ?? 0) > 0);
 }
 
 /** Lets the writes held back go ahead, and writes no longer wait. */
 async function releaseWrites(): Promise<void> {
   await browser.executeObsidian(({ app }) => {
     const held = window as unknown as Held;
-    delete (app.vault as { modify?: unknown }).modify;
+    delete (app.vault.adapter as { write?: unknown }).write;
     for (const done of held.neonWrites ?? []) done();
     delete held.neonWrites;
   });
@@ -230,20 +306,8 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       assert.ok(pulled.includes("Month one, planned."), pulled);
       // Obsidian saves the note, and its write waits while a sync runs.
       await holdWrites(path);
-      await browser.executeObsidian(({ app, obsidian }, path) => {
-        for (const leaf of app.workspace.getLeavesOfType("markdown")) {
-          const view = leaf.view;
-          if (view instanceof obsidian.MarkdownView && view.file?.path === path) {
-            void view.save();
-            return;
-          }
-        }
-        throw new Error(`No editor open on ${path}.`);
-      }, path);
-      await until(
-        () => browser.execute(() => ((window as unknown as Held).neonWrites?.length ?? 0) > 0),
-        "Obsidian did not start writing the note.",
-      );
+      await startSave(path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
       const saving = await browser.executeObsidian(async ({ app, obsidian }, path) => {
         for (const leaf of app.workspace.getLeavesOfType("markdown")) {
           const view = leaf.view;
@@ -360,6 +424,98 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       );
       await release(path);
       await clearNotices();
+    }
+  });
+
+  it("keeps no copy when a tab moves on as Obsidian writes a note the sync merges into", async function () {
+    const path = neon.paths.roadmap;
+    const other = neon.paths.q1;
+    await show(path);
+    await hold(path);
+    try {
+      await insert(path, "The second goal is calm.", "\n\nA typed paragraph.");
+      await edit(
+        neon.mate,
+        neon.pages.roadmap,
+        "The first goal is speed.",
+        "The first goal is speed, always.",
+      );
+      // The tab moves to another note at once: Obsidian writes the note it leaves, which waits
+      // while a sync runs.
+      await holdWrites(path);
+      await moveTab(path, other);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      const first = await sync();
+      await releaseWrites();
+      await moved(other);
+      await until(
+        async () => (await read(path))?.includes("A typed paragraph.") === true,
+        "Obsidian did not save the note.",
+      );
+      const second = await sync();
+      const third = await sync();
+      assert.deepEqual(
+        [first, second, third].map((outcome) => [outcome.errors, outcome.conflicts]),
+        [
+          [[], []],
+          [[], []],
+          [[], []],
+        ],
+      );
+      for (const each of [(await read(path))!, await text(neon.mate, neon.pages.roadmap)]) {
+        assert.ok(each.includes("The first goal is speed, always."), each);
+        assert.equal(each.split("A typed paragraph.").length, 2, each);
+      }
+    } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  });
+
+  it("keeps no copy when a tab moves on after a sync merged into a note being saved", async function () {
+    const path = neon.paths.handbook;
+    const other = neon.paths.january;
+    await show(path);
+    await hold(path);
+    try {
+      await insert(path, "together.", "\n\nA typed paragraph.");
+      await edit(
+        neon.mate,
+        neon.pages.handbook,
+        "How the team works, together.",
+        "How the whole team works, together.",
+      );
+      // Obsidian saves the note, as it does 2 s after the last change, and the write waits while
+      // a sync runs; then the tab moves to another note before the write is done.
+      await holdWrites(path);
+      await startSave(path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      const first = await sync();
+      await moveTab(path, other);
+      await browser.pause(300);
+      await releaseWrites();
+      await moved(other);
+      await until(
+        async () => (await read(path))?.includes("A typed paragraph.") === true,
+        "Obsidian did not save the note.",
+      );
+      const second = await sync();
+      const third = await sync();
+      assert.deepEqual(
+        [first, second, third].map((outcome) => [outcome.errors, outcome.conflicts]),
+        [
+          [[], []],
+          [[], []],
+          [[], []],
+        ],
+      );
+      for (const each of [(await read(path))!, await text(neon.mate, neon.pages.handbook)]) {
+        assert.ok(each.includes("How the whole team works, together."), each);
+        assert.equal(each.split("A typed paragraph.").length, 2, each);
+      }
+    } finally {
+      await releaseWrites();
+      await release(path);
     }
   });
 });
