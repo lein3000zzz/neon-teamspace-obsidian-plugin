@@ -72,10 +72,6 @@ class FakeVault {
     return { name };
   }
 
-  getMarkdownFiles(): obsidian.TFile[] {
-    return [...this.files.values()];
-  }
-
   getFileByPath(path: string): obsidian.TFile | null {
     return this.files.get(path) ?? null;
   }
