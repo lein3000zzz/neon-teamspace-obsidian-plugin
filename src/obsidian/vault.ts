@@ -161,9 +161,10 @@ export class ObsidianVault implements VaultAdapter {
  * The note a view shows to edit, through its editor, while the view is on it. The view keeps the
  * text it last read from the file or wrote to it, as its `lastSavedData`, and none before it has
  * read it: as Obsidian reopens its tabs, a view is on its note a moment before it has read it,
- * its editor empty. An editor empty over a file that is not is taken as one of those too. The
- * view's `data` is not that text: Obsidian sets it to the editor's text 10 ms after each change
- * to it, the person's or the sync's, and saves it to the file only 2 s after the last.
+ * its editor empty. As it saves, it takes the editor's text as written, and writes it to the file
+ * after, its `saving` true until the file has it. The view's `data` is not that text: Obsidian
+ * sets it to the editor's text 10 ms after each change to it, the person's or the sync's, and
+ * saves it to the file only 2 s after the last.
  */
 function editorNote(view: MarkdownView, path: string): OpenNote {
   /** The text the view last read or wrote, while it is on the note and has read it. */
@@ -175,12 +176,13 @@ function editorNote(view: MarkdownView, path: string): OpenNote {
   };
   const holding = (): Editor | null => {
     const editor = view.editor as Editor | undefined;
-    if (saved() === null || editor === undefined) return null;
-    return editor.getValue() === "" && (view.file?.stat.size ?? 0) > 0 ? null : editor;
+    return saved() === null || editor === undefined ? null : editor;
   };
   return {
     text: () => holding()?.getValue() ?? null,
     saved,
+    // Not in Obsidian's API either: a field in Obsidian 1.8.7, a getter in 1.15.1.
+    saving: () => (view as unknown as { saving?: unknown }).saving === true,
     apply: (changes: readonly TextChange[]) => {
       const editor = holding();
       if (editor === null) return false;

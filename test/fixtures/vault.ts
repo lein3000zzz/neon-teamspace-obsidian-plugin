@@ -10,6 +10,8 @@ export class MemoryEditor implements OpenNote {
   loading = false;
   /** The text it last read from the file or wrote to it. */
   stored: string;
+  /** Whether it is writing `stored` to the file, between `beginSave` and `endSave`. */
+  writing = false;
 
   constructor(
     private readonly vault: MemoryVault,
@@ -28,6 +30,10 @@ export class MemoryEditor implements OpenNote {
     return this.loading ? null : this.stored;
   }
 
+  saving(): boolean {
+    return !this.loading && this.writing;
+  }
+
   apply(changes: readonly TextChange[]): boolean {
     if (this.loading) return false;
     this.applied.push([...changes]);
@@ -40,10 +46,22 @@ export class MemoryEditor implements OpenNote {
     this.buffer = text;
   }
 
-  /** The editor saves its text to the file, as Obsidian does a moment after typing. */
+  /** The editor saves its text to the file, as Obsidian does 2 s after its last change. */
   save(): void {
-    this.vault.files.set(this.path, this.buffer);
+    this.beginSave();
+    this.endSave();
+  }
+
+  /** The editor starts saving: as Obsidian's, it takes its text as written, the file not yet. */
+  beginSave(): void {
     this.stored = this.buffer;
+    this.writing = true;
+  }
+
+  /** The file has the text the editor saves. */
+  endSave(): void {
+    this.vault.files.set(this.path, this.stored);
+    this.writing = false;
   }
 }
 

@@ -30,9 +30,12 @@ export interface OpenNote {
   text(): string | null;
   /**
    * The text the editor last read from the note's file or wrote to it, or null before it has
-   * read it. While it is what the file has, the editor holds the note.
+   * read it. While it is what the file has, or what the editor is writing to it, the editor holds
+   * the note.
    */
   saved(): string | null;
+  /** Whether the editor is writing its text to the file now: the file is to have `saved()`. */
+  saving(): boolean;
   /**
    * Makes the changes in one step; each names a range of the text `text()` gives. False, with
    * nothing changed, when the editor holds none of the note's text.
@@ -84,10 +87,10 @@ export interface VaultAdapter {
  * The text of a note open in an editor, saved or not; or null while the editor holds none of
  * it, when the file's text is the note's, and nothing is to be written through the editor, nor
  * into the file under it. The editor holds the note once what it last read from the file, or
- * wrote to it, is what the file has: before, it may be empty, or hold the note it showed before,
- * and a file changed since is one it has not read yet. An editor empty over a file that is not
- * holds none of it either, as one Obsidian reopens as it starts is for a moment; so a note the
- * person emptied reads as its file's text until Obsidian saves it.
+ * wrote to it, is what the file has, or what it is writing to it: before, it may be empty, or
+ * hold the note it showed before, and a file changed since is one it has not read yet. Once it
+ * holds the note, its text is the note's, however it differs from the file's until Obsidian saves
+ * it: typed in, written through by the sync, or emptied.
  */
 export async function editorText(
   vault: VaultAdapter,
@@ -96,8 +99,9 @@ export async function editorText(
 ): Promise<string | null> {
   const file = await vault.read(path);
   const text = open.text();
-  if (text === null || file === null || open.saved() !== file) return null;
-  return text === "" && file !== "" ? null : text;
+  const saved = open.saved();
+  if (text === null || file === null || saved === null) return null;
+  return saved === file || open.saving() ? text : null;
 }
 
 /** Whether a folder is missing or holds nothing at all, as a root folder must at first connect. */

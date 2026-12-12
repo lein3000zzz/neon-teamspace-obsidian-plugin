@@ -79,10 +79,26 @@ describe("a note open in an editor", () => {
     // What Obsidian does 10 ms after the change: its data is the editor's text, the file not yet.
     open.data = open.editor!.getValue();
     expect(await editorText(vault, PATH, note)).toBe(changed);
-    // And 2 s after it, the save.
+    // And 2 s after it, the save, which takes the text as written before the file has it.
     open.lastSavedData = changed;
-    files.set(PATH, changed);
+    open.saving = true;
+    expect(note.saving()).toBe(true);
     expect(await editorText(vault, PATH, note)).toBe(changed);
+    files.set(PATH, changed);
+    open.saving = false;
+    expect(note.saving()).toBe(false);
+    expect(await editorText(vault, PATH, note)).toBe(changed);
+  });
+
+  it("is empty once its editor is emptied, before Obsidian saves it", async () => {
+    const open = view({ editor: "" });
+    const vault = vaultWith([open]);
+    const note = vault.openNote(PATH)!;
+
+    expect(note.text()).toBe("");
+    expect(await editorText(vault, PATH, note)).toBe("");
+    expect(note.apply([{ from: 0, to: 0, text: "Neon's text\n" }])).toBe(true);
+    expect(open.editor!.getValue()).toBe("Neon's text\n");
   });
 
   it("has no text while its view has not loaded the note, and changes nothing", async () => {
@@ -109,15 +125,15 @@ describe("a note open in an editor", () => {
     expect(await editorText(vault, PATH, note)).toBeNull();
   });
 
-  it("has no text while its editor is empty over a file that is not", () => {
-    for (const saved of ["", TEXT]) {
-      const open = view({ saved, editor: "" });
-      const note = vaultWith([open]).openNote(PATH)!;
+  it("is what its view writes to the file, not what it read before the file changed", async () => {
+    // Read, then the file changed, which the view has not read yet; or written, the file not yet.
+    const open = view({ saved: "Its text\n", editor: "Its text\n" });
+    const vault = vaultWith([open]);
+    const note = vault.openNote(PATH)!;
 
-      expect(note.text(), JSON.stringify(saved)).toBeNull();
-      expect(note.apply([{ from: 0, to: 0, text: "Neon's text" }])).toBe(false);
-      expect(open.editor!.transactions).toEqual([]);
-    }
+    expect(await editorText(vault, PATH, note)).toBeNull();
+    open.saving = true;
+    expect(await editorText(vault, PATH, note)).toBe("Its text\n");
   });
 
   it("is empty when its editor and its file are", () => {

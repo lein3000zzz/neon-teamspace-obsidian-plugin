@@ -337,13 +337,14 @@ export class FakeEditor {
 
 /**
  * A markdown view, as the vault adapter reads a note open in it: its file; the text it last read
- * from the file or wrote to it, null until it has read it; its data, which Obsidian sets to the
- * editor's text 10 ms after each change to it; its editor; and whether it shows the note to edit
- * or to read.
+ * from the file or wrote to it, null until it has read it; whether it is writing that text to the
+ * file; its data, which Obsidian sets to the editor's text 10 ms after each change to it; its
+ * editor; and whether it shows the note to edit or to read.
  */
 export class MarkdownView {
   file: TFile | null = null;
   lastSavedData: string | null = null;
+  saving = false;
   data: string | null = null;
   editor: FakeEditor | undefined = new FakeEditor();
   mode: "source" | "preview" = "source";

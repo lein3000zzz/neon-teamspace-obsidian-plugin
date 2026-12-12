@@ -1,10 +1,10 @@
 /**
  * A note open in an editor that has not loaded it yet: as Obsidian reopens its tabs as it
  * starts, the editor is empty for a moment, its view already on the note; as a tab that showed
- * another note opens this one, it still holds the other's text for a moment. Its text is not the
- * note's: the vault's changes, a sync's push, a pull into the note and a conflict's older text
- * sent after all never take it as the note, or write through it. And nothing reads the vault
- * before it is ready.
+ * another note opens this one, it still holds the other's text for a moment; and a file changed
+ * outside the editor is read again a moment later. Its text is not the note's: the vault's
+ * changes, a sync's push, a pull into the note and a conflict's older text sent after all never
+ * take it as the note, or write through it. And nothing reads the vault before it is ready.
  */
 
 import { describe, expect, it } from "vitest";
@@ -26,12 +26,6 @@ async function synced(text = TEXT) {
 /** The ways an editor holds nothing of its note yet. */
 const loadings: Array<[string, (editor: MemoryEditor) => void]> = [
   [
-    "is still empty over the note",
-    (editor) => {
-      editor.buffer = "";
-    },
-  ],
-  [
     "tells it has not loaded the note",
     (editor) => {
       editor.buffer = "";
@@ -43,6 +37,13 @@ const loadings: Array<[string, (editor: MemoryEditor) => void]> = [
     (editor) => {
       editor.buffer = "Another note's text\n";
       editor.stored = "Another note's text\n";
+    },
+  ],
+  [
+    "has not read the file since it changed",
+    (editor) => {
+      editor.buffer = "An older text of the note\n";
+      editor.stored = "An older text of the note\n";
     },
   ],
 ];
