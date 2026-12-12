@@ -79,6 +79,7 @@ Nothing is deleted for good on either side. Pages go to Neon's trash, and notes 
 - When Neon renames a workspace or a teamspace, its whole folder is renamed, with any files of yours in it.
 - A note taken back to exactly the text it had before one of the last ten changes pulled into it looks like an old copy coming back, from a backup or an editor left open, and so does a note whose file is older than the sync's last write of it, as a backup that keeps files' times puts back. The sync keeps it in the conflicts folder instead of sending it; **Send my version** on the conflict in the panel sends it after all.
 - When Neon makes a new note's page but its answer never arrives, and someone changes that page before your next sync takes it in, the note can end up as a second page beside the first. Nothing is lost, and you can trash the one you don't want.
+- On Obsidian 1.12 and earlier, a note that two writes reach at once, such as another plugin stamping its front matter as it saves, can stay marked as saving until Obsidian restarts. The sync leaves such a note waiting instead of reading it mid-save, so it syncs again after a restart.
 
 ## Network use and your data
 
