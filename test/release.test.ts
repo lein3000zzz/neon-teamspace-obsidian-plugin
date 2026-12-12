@@ -146,6 +146,7 @@ describe("scripts/release-notes.ts", () => {
 interface Step {
   name?: string;
   if?: string;
+  "timeout-minutes"?: number;
   uses?: string;
   with?: Record<string, unknown>;
   env?: Record<string, string>;
@@ -212,6 +213,8 @@ describe("the workflows", () => {
     expect(steps[run]!.env?.NEON_E2E_CACHE_DIR).toBeDefined();
     expect(String(steps[cache]!.with?.path)).toContain(steps[run]!.env!.NEON_E2E_CACHE_DIR!);
     expect(steps[upload]!.if).toBe("failure()");
+    // A hung run fails its step, so the upload still runs, rather than the job being cancelled.
+    expect(steps[run]!["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]!);
   });
 
   it("release on version tags, attesting the files they attach", () => {

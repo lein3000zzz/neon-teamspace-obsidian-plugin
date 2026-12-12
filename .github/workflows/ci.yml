@@ -141,7 +141,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/e2e-cache/obsidian
           key: obsidian-${{ runner.os }}-${{ runner.arch }}-${{ steps.versions.outputs.key }}
+      # A run takes about five minutes. A hung one fails this step well before the job's own
+      # limit, which would cancel the job and skip the upload below.
       - name: End-to-end tests
+        timeout-minutes: 20
         env:
           NEON_E2E_CACHE_DIR: ${{ runner.temp }}/e2e-cache
           E2E_SCREENS: ${{ runner.temp }}/e2e/screens
