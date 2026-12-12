@@ -54,6 +54,8 @@ export interface Harness {
   progress: SyncProgress[];
   /** Whether the device holds a connection: without, the engine has no client of Neon. */
   connected: { yes: boolean };
+  /** What the engine waits on before it reads the vault: nothing, unless a test says so. */
+  ready: { wait: () => Promise<void> };
   /** A new engine over the same vault, state and bases: the plugin started again. */
   restart(): SyncEngine;
   /**
@@ -96,6 +98,7 @@ export function harness(
   const root = { empty: true };
   const progress: SyncProgress[] = [];
   const connected = { yes: true };
+  const ready = { wait: () => Promise.resolve() };
   let refs = 0;
   const make = (): SyncEngine =>
     new SyncEngine({
@@ -119,6 +122,7 @@ export function harness(
         return `ref-${refs}`;
       },
       sleep: () => Promise.resolve(),
+      vaultReady: () => ready.wait(),
       ...(options.shared === undefined
         ? {}
         : {
@@ -144,6 +148,7 @@ export function harness(
     root,
     progress,
     connected,
+    ready,
     workspace,
     teamspace,
     restart: () => {

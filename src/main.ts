@@ -296,6 +296,12 @@ export default class NeonTeamspacePlugin extends Plugin {
       claimRoot: () => this.store.claimRootFolder(vault),
       confirmFirstSync: (plan) => confirmFirstSync(this.app, plan),
       onProgress: (progress) => this.ui?.progress(progress),
+      // As Obsidian starts, a note's editor it reopens is empty a moment before it shows the
+      // note; once the layout is ready, each editor shown has its note.
+      vaultReady: () =>
+        new Promise((resolve) => {
+          this.app.workspace.onLayoutReady(resolve);
+        }),
       timers,
       mark: {
         read: () => this.store.settings.syncMark,
