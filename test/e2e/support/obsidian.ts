@@ -446,7 +446,7 @@ export async function localChanges(): Promise<{
 
 /** The panel's rows in a section, each with its name and tags. */
 export function panelRows(
-  section: "ask" | "conflicts" | "local" | "incoming",
+  section: "ask" | "conflicts" | "local" | "incoming" | "waiting",
 ): Promise<Array<{ name: string; tags: string[]; buttons: string[] }>> {
   return browser.execute((section) => {
     const toggle = document.querySelector(

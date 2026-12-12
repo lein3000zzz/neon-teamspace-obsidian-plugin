@@ -6,7 +6,7 @@
 import type { MergeConflictKind } from "../api/types";
 import type { AskChoice } from "../sync/engine";
 import { isNote, nameOf, parentOf, within } from "../sync/paths";
-import type { FirstSyncPlan, SyncMode, SyncProgress } from "../sync/result";
+import type { FirstSyncPlan, SavingNote, SyncMode, SyncProgress } from "../sync/result";
 import type { AskItem, StoredConflict } from "../sync/state";
 import type { IncomingKind, LocalChange, LocalKind } from "../sync/status";
 import { size } from "../sync/summary";
@@ -165,6 +165,13 @@ export function localDetail(change: LocalChange): string | null {
   if (change.from !== undefined && change.kinds.includes("renamed"))
     return `Was ${nameOf(change.from).replace(/\.md$/i, "")}`;
   return null;
+}
+
+/** Why the last sync left a note alone as Obsidian was writing it, and what happens next. */
+export function savingText(note: SavingNote): string {
+  if (note.why === "saving")
+    return "Obsidian was saving this note as the sync reached it. The next sync takes it in.";
+  return "Obsidian still marks this note as being saved, and the sync cannot tell whether it is. Obsidian 1.12 and earlier can leave the mark after two saves of a note at once. The note syncs again once Obsidian saves it, as it does after you edit it, or after a restart.";
 }
 
 /** A note's name without `.md`, and the folder it is in. */

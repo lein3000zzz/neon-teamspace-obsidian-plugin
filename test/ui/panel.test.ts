@@ -404,6 +404,38 @@ describe("the panel", () => {
     expect(root.textContent).toContain("busy");
   });
 
+  it("lists the notes the last sync left as Obsidian was writing them, and why", () => {
+    const result = emptyResult("sync");
+    const saving = `${GENERAL}/Alpha.md`;
+    const marked = `${GENERAL}/Beta.md`;
+    result.waiting.push(saving, marked, `${GENERAL}/Gamma.md`);
+    result.saving.push({ path: saving, why: "saving" }, { path: marked, why: "marked" });
+    const { root, calls } = draw({ lastSync: NOW, last: { at: NOW, result } }, [saving, marked]);
+
+    const section = root.button(/^Waiting for Obsidian/);
+    expect(section.textContent).toBe("Waiting for Obsidian2");
+    const rows = root.byClass("neon-teamspace-row");
+    expect(rows.map((row) => row.byClass("neon-teamspace-name")[0]!.textContent)).toEqual([
+      "Alpha",
+      "Beta",
+    ]);
+    expect(rows[0]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
+      /^Obsidian was saving this note as the sync reached it\. The next sync takes it in\.$/,
+    );
+    expect(rows[1]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
+      /^Obsidian still marks this note as being saved, and the sync cannot tell whether it is\..*after you edit it, or after a restart\.$/,
+    );
+    root.button(/^Beta/).click();
+    expect(calls).toEqual([["open", marked, false]]);
+  });
+
+  it("lists no note waiting for Obsidian when the last sync left none so", () => {
+    const result = emptyResult("sync");
+    result.waiting.push(`${GENERAL}/Alpha.md`);
+    const { root } = draw({ lastSync: NOW, last: { at: NOW, result } });
+    expect(root.textContent).not.toContain("Waiting for Obsidian");
+  });
+
   it("says how many rows it leaves out of a long list", () => {
     const changes = Array.from({ length: ROW_LIMIT + 5 }, (_, n) => ({
       path: `${GENERAL}/Note ${n}.md`,

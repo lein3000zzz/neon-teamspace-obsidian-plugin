@@ -84,6 +84,11 @@ export interface VaultAdapter {
    */
   writing?(path: string): boolean;
   /**
+   * Whether the vault cannot tell if it is writing the file at the path: it marks the file as
+   * being written while it has nothing to do. Absent in a vault that always can.
+   */
+  unsure?(path: string): Promise<boolean>;
+  /**
    * The notes whose links name the file at a path now, as the vault resolves them; absent in
    * a vault that keeps no links.
    */

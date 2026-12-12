@@ -52,6 +52,7 @@ function fakeApp(ready = true) {
         mkdir: () => Promise.resolve(),
       },
       on,
+      getMarkdownFiles: () => [],
       getFileByPath: () => null,
       getFolderByPath: () => null,
       getAbstractFileByPath: () => null,
