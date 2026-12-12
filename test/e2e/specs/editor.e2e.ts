@@ -33,6 +33,7 @@ import { NeonProxy } from "../support/proxy";
 /** A markdown view, as far as these tests reach into it beyond Obsidian's API. */
 interface Inside {
   requestSave: () => void;
+  saveImmediately?: () => unknown;
   dirty?: boolean;
   /** Obsidian's own `requestSave`, while the tests hold it back. */
   neonHeld?: () => void;
@@ -61,6 +62,7 @@ async function show(path: string): Promise<string> {
 /**
  * Holds back Obsidian's saves of the editor open on a note until `release`: its changes stay out
  * of the file, as they do for 2 s after the last one, though the view takes them as its data.
+ * The save as the editor loses focus waits too, as another window may take it meanwhile.
  */
 async function hold(path: string): Promise<void> {
   await browser.executeObsidian(({ app, obsidian }, path) => {
@@ -73,6 +75,7 @@ async function hold(path: string): Promise<void> {
       inside.requestSave = () => {
         inside.dirty = true;
       };
+      inside.saveImmediately = () => undefined;
       return;
     }
     throw new Error(`No editor open on ${path}.`);
@@ -88,6 +91,8 @@ async function release(path: string): Promise<void> {
       const inside = view as unknown as Inside;
       if (inside.neonHeld !== undefined) inside.requestSave = inside.neonHeld;
       delete inside.neonHeld;
+      // Obsidian's own again, from its prototype.
+      delete inside.saveImmediately;
       if (view.file?.path === path) await view.save();
     }
   }, path);
