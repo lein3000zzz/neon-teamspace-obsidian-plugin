@@ -3,7 +3,7 @@
 # Neon, which it reaches at http://web. scripts/e2e.ts starts both under a project name of its
 # own, with the repository root as the project directory, and removes them afterwards. The
 # Obsidian versions it downloads and the packages it installs stay in a volume of their own,
-# which outlives the project.
+# which outlives the project, or in the folder NEON_E2E_CACHE_MOUNT names instead.
 services:
   obsidian:
     build:
@@ -35,13 +35,16 @@ services:
       OBSIDIAN_CACHE: /cache/obsidian
       BUN_INSTALL_CACHE_DIR: /cache/bun
       E2E_SCREENS: /screens
+      E2E_LOGS: /logs
       CI: ${CI:-}
     volumes:
       - .:/work
       # The packages for Linux, apart from the checkout's own.
       - /work/node_modules
-      - cache:/cache
+      # The volume, `cache`, or a folder of the machine running it.
+      - ${NEON_E2E_CACHE_MOUNT:-cache}:/cache
       - ${E2E_SCREENS:?set E2E_SCREENS}:/screens
+      - ${E2E_LOGS:?set E2E_LOGS}:/logs
 
 volumes:
   cache:
