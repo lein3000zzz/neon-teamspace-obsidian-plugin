@@ -1,7 +1,7 @@
 import { TFile, type EventRef, type Vault } from "obsidian";
 
 /**
- * How long to wait for the vault's adapter to have nothing left to do, before giving up for now:
+ * How long to wait for the vault's adapter to have nothing left to do, before looking again:
  * as long as Obsidian lets one read or write of a file take.
  */
 const PATIENCE = 60_000;
@@ -20,6 +20,21 @@ function markOf(file: TFile): unknown {
   return (file as unknown as { saving?: unknown }).saving;
 }
 
+/** Where, on Obsidian's window, the plugin keeps the files whose mark it judged stale. */
+const KEPT = Symbol.for("neon-teamspace.stale-saving-marks");
+
+/**
+ * The files whose mark the plugin judged stale since Obsidian started, kept for the plugin's next
+ * start, as when it is turned off and on, or updated. A stale mark stays set until Obsidian
+ * restarts, and the plugin cannot judge it again: it judges only what it sees happen. Obsidian
+ * makes its files anew as it starts, and these go with the old ones.
+ */
+function keptStale(): WeakSet<TFile> {
+  const kept = window as unknown as { [KEPT]?: WeakSet<TFile> };
+  kept[KEPT] ??= new WeakSet<TFile>();
+  return kept[KEPT];
+}
+
 /**
  * Obsidian's mark on each file its vault is writing, `TFile.saving`, outside its API, which the
  * sync reads to leave a note alone while Obsidian writes it.
@@ -31,13 +46,17 @@ function markOf(file: TFile): unknown {
  * Obsidian restarts. A plugin that writes a note from the vault's 'modify' event, as one that
  * stamps the note's front matter does, makes the writes overlap.
  *
- * Every write of Obsidian's sets the mark and joins the queue of the vault's adapter in one step,
- * and puts the mark back once its turn in that queue is over; the adapter does every read and
- * write of the vault in that queue, one at a time. So once a write of a file has ended, and the
- * queue has nothing left to do, a mark still set is one no write will put back. Such a mark is
- * stale, and is no longer heeded for that file. The marks set as the plugin starts watching are
- * judged the same way. A mark seen set at any other time is heeded, as a write may set it before
- * it joins the queue: another plugin may hold the adapter's writes back.
+ * A mark set does not tell a write under way from two that overlapped. A write may set it and
+ * wait before it joins the queue of the vault's adapter, which does every read and write of the
+ * vault, one at a time: another plugin that holds the adapter's writes back makes it so. So the
+ * plugin takes a mark as stale only once it saw two writes of the file overlap. Every write of
+ * Obsidian's sets the mark and joins the queue in one step, tells of itself through the vault's
+ * 'modify' event in its turn, and puts the mark back right after. A write that finds the mark
+ * false in its turn began while an earlier write was under way: that one put the mark back, and
+ * this one puts back true. When the queue next has nothing to do, a mark that is true is such a
+ * write's: stale. A mark seen false meanwhile, or as the sync looks, ends that: if it is set
+ * again, a write sets it. A mark found set as the plugin starts is heeded, unless an earlier run
+ * of the plugin in this session of Obsidian judged it stale.
  *
  * A stale mark tells nothing of the file's later writes, which keep it set. Those go through the
  * queue: the sync's reads and writes that join it after one wait for it, and the sync writes a
@@ -48,29 +67,34 @@ function markOf(file: TFile): unknown {
  * queue has nothing to do.
  */
 export class SavingMarks {
-  /** The files whose mark is stale. */
-  private readonly stale = new WeakSet<TFile>();
   /** The files with a stale mark that a read found work joining the queue behind. */
   private readonly followed = new WeakSet<TFile>();
-  /** The files a write of which ended, to judge once the queue has nothing to do. */
-  private readonly ended = new Set<TFile>();
+  /**
+   * The files a write of which ended since the queue last had nothing to do, to judge once it
+   * has: true for one whose writes overlapped meanwhile, as far as the plugin saw.
+   */
+  private readonly ended = new Map<TFile, boolean>();
   private judging = false;
   private stopped = false;
 
+  /**
+   * @param stale The files whose mark is stale, which the plugin's earlier runs found too; kept
+   *   while Obsidian runs, unless a test gives its own.
+   */
   constructor(
     private readonly vault: Vault,
     private readonly timers: Timers,
     private readonly now: () => number = Date.now,
+    private readonly stale: WeakSet<TFile> = keptStale(),
   ) {}
 
-  /** Judges the marks set now, and from then on a file's each time a write of it ends. */
+  /** From now on, judges a file's mark each time a write of it ends. */
   watch(register: (ref: EventRef) => void): void {
     register(
       this.vault.on("modify", (file) => {
         if (file instanceof TFile && typeof markOf(file) === "boolean") this.judge(file);
       }),
     );
-    for (const file of this.vault.getMarkdownFiles()) if (markOf(file) === true) this.judge(file);
   }
 
   /** Stops judging, as the plugin unloads. */
@@ -83,7 +107,12 @@ export class SavingMarks {
   writing(file: TFile): boolean {
     const mark = markOf(file);
     if (typeof mark === "number") return mark > 0;
-    return mark === true && (!this.stale.has(file) || this.followed.has(file));
+    if (mark !== true) {
+      // Put back: if it is set again, a write sets it.
+      this.stale.delete(file);
+      return false;
+    }
+    return !this.stale.has(file) || this.followed.has(file);
   }
 
   /**
@@ -103,8 +132,8 @@ export class SavingMarks {
 
   /**
    * Whether the file's mark is heeded though the adapter has nothing to do: a write may yet join
-   * the queue, or the mark be stale without the plugin having seen a write of the file end since.
-   * Then the plugin cannot tell when the note may go.
+   * the queue, or two writes may have left it without the plugin seeing them. Then the plugin
+   * cannot tell when the note may go.
    */
   async unsure(file: TFile): Promise<boolean> {
     if (markOf(file) !== true || this.stale.has(file)) return false;
@@ -116,9 +145,12 @@ export class SavingMarks {
     return (this.vault.adapter as unknown as { promise?: unknown }).promise;
   }
 
+  /** Takes note of a write of a file in its turn, to judge the file's mark after. */
   private judge(file: TFile): void {
     if (this.stopped) return;
-    this.ended.add(file);
+    const overlapped = markOf(file) === false;
+    if (overlapped) this.stale.delete(file);
+    this.ended.set(file, overlapped || this.ended.get(file) === true);
     if (this.judging) return;
     this.judging = true;
     void this.settle();
@@ -127,14 +159,19 @@ export class SavingMarks {
   private async settle(): Promise<void> {
     try {
       while (this.ended.size > 0 && !this.stopped) {
-        const idle = await this.idle(PATIENCE);
+        const idle = await this.idle(PATIENCE, () => this.look());
+        if (this.stopped) return;
+        if (!idle) {
+          // Without a queue to see, nothing is judged; one still busy is waited for again.
+          if (!(this.tail() instanceof Promise)) this.ended.clear();
+          continue;
+        }
         const files = [...this.ended];
         this.ended.clear();
-        // Unable to tell, a file waits for its next write to end.
-        if (!idle) continue;
-        for (const file of files) {
-          if (markOf(file) === true) this.stale.add(file);
-          else this.stale.delete(file);
+        for (const [file, overlapped] of files) {
+          if (markOf(file) !== true) this.stale.delete(file);
+          else if (overlapped) this.stale.add(file);
+          // Otherwise set all along: a write may hold it yet, as one waiting to join the queue.
         }
       }
     } finally {
@@ -142,12 +179,19 @@ export class SavingMarks {
     }
   }
 
+  /** Forgets an overlap of a file's writes once its mark is put back to false after it. */
+  private look(): void {
+    for (const [file, overlapped] of this.ended)
+      if (overlapped && markOf(file) === false) this.ended.set(file, false);
+  }
+
   /**
    * Waits until the adapter has nothing left to do, and the writes it did have put their marks
    * back: true then; false when it cannot tell, as without the queue Obsidian keeps outside its
-   * API, or when the queue still has work after `patience` milliseconds.
+   * API, or when the queue still has work after `patience` milliseconds. `look` is called each
+   * time the work the queue had is done.
    */
-  private async idle(patience: number): Promise<boolean> {
+  private async idle(patience: number, look?: () => void): Promise<boolean> {
     const until = this.now() + patience;
     while (!this.stopped) {
       // Each read or write joins the queue after the one before.
@@ -156,6 +200,7 @@ export class SavingMarks {
       if (!(await this.within(last, until - this.now()))) return false;
       // What a write does right after its turn, as putting its mark back, is done by then.
       await this.turn();
+      look?.();
       if (this.tail() === last) return true;
     }
     return false;

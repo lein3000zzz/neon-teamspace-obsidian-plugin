@@ -423,7 +423,7 @@ describe("the panel", () => {
       /^Obsidian was saving this note as the sync reached it\. The next sync takes it in\.$/,
     );
     expect(rows[1]!.byClass("neon-teamspace-detail")[0]!.textContent).toMatch(
-      /^Obsidian still marks this note as being saved, and the sync cannot tell whether it is\..*after you edit it, or after a restart\.$/,
+      /^Obsidian still marks this note as being saved, and the sync cannot tell whether it is\. Another plugin may be holding the save back.*or after you restart Obsidian\.$/,
     );
     root.button(/^Beta/).click();
     expect(calls).toEqual([["open", marked, false]]);

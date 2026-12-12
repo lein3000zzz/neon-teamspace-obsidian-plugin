@@ -22,6 +22,8 @@ import {
   editorText,
   localChanges,
   openNote,
+  PLUGIN,
+  pluginLoaded,
   read,
   sync,
   type,
@@ -171,6 +173,12 @@ function viewData(path: string): Promise<string | null> {
   }, path);
 }
 
+/** Whether the Obsidian running marks a file as being written with true or false. */
+async function before113(): Promise<boolean> {
+  const [major = 0, minor = 0] = (await version()).split(".").map(Number);
+  return major < 1 || (major === 1 && minor < 13);
+}
+
 /** Whether the Obsidian running is older than 1.15, whose tabs wait for a save under way. */
 async function before115(): Promise<boolean> {
   const [major = 0, minor = 0] = (await version()).split(".").map(Number);
@@ -268,6 +276,54 @@ async function releaseWrites(): Promise<void> {
   });
 }
 
+/** Closes the tab of the editor open on a note: Obsidian takes it off, then saves the note. */
+async function closeTab(path: string): Promise<void> {
+  await browser.executeObsidian(({ app, obsidian }, path) => {
+    const leaf = app.workspace
+      .getLeavesOfType("markdown")
+      .find((each) => each.view instanceof obsidian.MarkdownView && each.view.file?.path === path);
+    if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
+    leaf.detach();
+  }, path);
+}
+
+/** Obsidian's mark on a note's file: true or false up to 1.12, a count of writes from 1.13. */
+function marked(path: string): Promise<unknown> {
+  return browser.executeObsidian(
+    ({ app }, path) => (app.vault.getFileByPath(path) as unknown as { saving?: unknown }).saving,
+    path,
+  );
+}
+
+/** Waits until Obsidian's vault has had nothing to read or write for a moment. */
+async function queueIdle(): Promise<void> {
+  await browser.executeObsidian(async ({ app }) => {
+    // Outside Obsidian's API: the last of the reads and writes its adapter does in turn.
+    const adapter = app.vault.adapter as unknown as { promise?: Promise<unknown> };
+    for (let round = 0; round < 3; round += 1) {
+      await adapter.promise;
+      await new Promise((resolve) => window.setTimeout(resolve, 50));
+    }
+  });
+}
+
+/** Turns the plugin off and on, as an update of it does, and waits until it loaded again. */
+async function restartPlugin(): Promise<void> {
+  await browser.executeObsidian(async ({ app }, id) => {
+    const plugins = (
+      app as unknown as {
+        plugins: {
+          disablePlugin(id: string): Promise<void>;
+          enablePlugin(id: string): Promise<void>;
+        };
+      }
+    ).plugins;
+    await plugins.disablePlugin(id);
+    await plugins.enablePlugin(id);
+  }, PLUGIN);
+  await pluginLoaded();
+}
+
 describe("a note open in the editor, before Obsidian saves it", function () {
   let neon: Seed;
   let proxy: NeonProxy;
@@ -283,6 +339,82 @@ describe("a note open in the editor, before Obsidian saves it", function () {
   after(async function () {
     await proxy.close();
   });
+
+  /**
+   * Types into a note while a teammate appends a paragraph to its page, then closes its tab while
+   * another plugin holds Obsidian's write of the typed text back before Obsidian's queue: the
+   * note is marked as being written, and the queue has nothing to do. Does `meanwhile`, syncs,
+   * lets the write go, and syncs twice more. The note waits at the first sync, as nothing of it
+   * is surely the note's, and the second takes in both the typed text and the paragraph.
+   */
+  async function closeHeld(
+    path: string,
+    page: string,
+    meanwhile: () => Promise<void>,
+  ): Promise<void> {
+    const note = await show(path);
+    // Not left marked by two writes at once, as Obsidian 1.12 and earlier may leave a note.
+    const mark = await marked(path);
+    assert.ok(mark === false || mark === 0, `${path} is marked: ${String(mark)}`);
+    const line = note.split("\n").find((each) => each.trim() !== "") ?? "";
+    await hold(path);
+    try {
+      await cursorAfter(path, line);
+      await type(" Typed before closing.", 20);
+      const typed = (await editorText(path))!;
+      await neon.mate.client.editMarkdown(page, {
+        operations: [{ op: "append", markdown: "The mate's late paragraph." }],
+      });
+      await until(
+        async () => (await viewData(path)) === typed,
+        "Obsidian did not take the typed text as its view's data.",
+      );
+      await holdWrites(path);
+      await closeTab(path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      await meanwhile();
+      await queueIdle();
+      const first = await sync();
+      const { waiting, why } = await browser.executeObsidian(({ plugins }, path) => {
+        const result = plugins.neonTeamspace.ui?.state.last?.result;
+        return {
+          waiting: result?.waiting ?? [],
+          why: result?.saving.find((note) => note.path === path)?.why ?? null,
+        };
+      }, path);
+      const during = await read(path);
+      await releaseWrites();
+      await until(async () => (await read(path)) === typed, "Obsidian did not write the note.");
+      const second = await sync();
+      const third = await sync();
+      assert.deepEqual(
+        {
+          first: [first.errors, first.pushed, first.pulled, first.conflicts],
+          waiting: waiting.includes(path),
+          why,
+          during: during?.includes("The mate's late paragraph."),
+          second: [second.errors, second.conflicts],
+          third: [third.errors, third.pushed, third.pulled, third.conflicts],
+        },
+        {
+          first: [[], [], [], []],
+          waiting: true,
+          // Up to 1.12 the sync cannot tell the mark from one two writes left, and says so.
+          why: (await before113()) ? "marked" : "saving",
+          during: false,
+          second: [[], []],
+          third: [[], [], [], []],
+        },
+      );
+      for (const each of [await text(neon.mate, page), (await read(path))!]) {
+        assert.ok(each.includes(`${line} Typed before closing.`), each);
+        assert.equal(each.split("The mate's late paragraph.").length, 2, each);
+      }
+    } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  }
 
   it("sends the text the person typed", async function () {
     const path = neon.paths.q1;
@@ -795,5 +927,26 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       await releaseWrites();
       await release(path);
     }
+  });
+
+  it("leaves a note alone while its closed tab's write waits to join Obsidian's queue, though another write of it ends", async function () {
+    const path = neon.paths.handbook;
+    // Another write of the note has its turn and ends meanwhile, as a front matter edit's, or
+    // Obsidian's rewrite of its links.
+    await closeHeld(path, neon.pages.handbook, async () => {
+      await browser.executeObsidian(async ({ app }, path) => {
+        await app.fileManager.processFrontMatter(
+          app.vault.getFileByPath(path)!,
+          (front: Record<string, unknown>) => {
+            front.tags = ["team"];
+          },
+        );
+      }, path);
+    });
+  });
+
+  it("leaves a note alone while its closed tab's write waits to join Obsidian's queue, as the plugin starts again", async function () {
+    // The plugin is turned off and on meanwhile, as an update of it does.
+    await closeHeld(neon.paths.palette, neon.pages.palette, restartPlugin);
   });
 });

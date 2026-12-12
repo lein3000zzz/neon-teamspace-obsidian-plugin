@@ -3,8 +3,8 @@
  * note alone while Obsidian writes it. From Obsidian 1.13 the mark counts the writes under way.
  * Up to 1.12 each write sets it, and puts back once done what it found there: two writes of one
  * note that overlap leave it set for good, as when another plugin stamps the note's front matter
- * as Obsidian saves it. Such a note still syncs; and one the sync cannot tell about waits, and the
- * panel says why.
+ * as Obsidian saves it. Such a note still syncs, once the plugin saw the two writes; one the sync
+ * cannot tell about waits, and the panel says why.
  */
 
 import assert from "node:assert/strict";
@@ -212,8 +212,9 @@ describe("a note Obsidian marks as being written", function () {
   it("waits, and the panel says why, while the sync cannot tell whether Obsidian writes it", async function () {
     const path = neon.paths.roadmap;
     const old = await before113();
-    // Marked as being written, with nothing writing it: as two writes that overlapped may leave
-    // a note up to 1.12, and as a write under way leaves it from 1.13.
+    // Marked as being written, with nothing writing it that the plugin sees: up to 1.12, as two
+    // writes that overlapped before it started leave a note, or a write another plugin holds
+    // back before Obsidian's queue; from 1.13, as a write under way leaves it.
     await mark(path, old ? true : 1);
     try {
       await openPanel();
@@ -238,16 +239,22 @@ describe("a note Obsidian marks as being written", function () {
       );
 
       if (old) {
-        // Obsidian saves the note again: once that write is done, the mark it leaves is one
-        // nothing writes, which the sync no longer heeds.
+        // Obsidian saves the note again: that write puts back the mark it found, which tells
+        // nothing of how the mark came, and the note still waits.
         await browser.executeObsidian(async ({ app }, path) => {
           const file = app.vault.getFileByPath(path)!;
           await app.vault.modify(file, `${await app.vault.read(file)}\nA line saved later.\n`);
         }, path);
         assert.equal(await marked(path), true);
-      } else {
-        await mark(path, 0);
+        const again = await sync();
+        assert.ok((await waiting()).includes(path), JSON.stringify(await waiting()));
+        assert.deepEqual(
+          [again.errors, again.pushed.filter((change) => change.path === path)],
+          [[], []],
+        );
       }
+      // The mark goes, as when the write is done, or Obsidian starts again with its files anew.
+      await mark(path, old ? false : 0);
       const second = await sync();
       assert.deepEqual(
         [second.errors, second.conflicts, await waiting(), await panelRows("waiting")],
