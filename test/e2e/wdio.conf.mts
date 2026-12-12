@@ -7,8 +7,13 @@
  *   by default. OBSIDIAN_MOBILE_VERSIONS: the versions whose mobile emulation runs the mobile
  *   tests.
  * - E2E_INSTANCES: how many Obsidians run at once. E2E_SPEC: one spec file's name to run alone.
+ * - E2E_LOGS: the folder WebdriverIO's logs and the drivers' go to, one file for each spec file
+ *   and Obsidian; the console has them when it is unset.
+ * - E2E_SCREENS: screenshots, test/e2e/screens by default; one of the window as each test or
+ *   hook failed goes to its `failed` folder.
  */
 
+import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { parseObsidianVersions } from "wdio-obsidian-service";
@@ -26,6 +31,32 @@ const mobile =
 console.log(
   `Obsidian versions: desktop ${JSON.stringify(desktop)}, mobile ${JSON.stringify(mobile)}`,
 );
+
+const logs = env.E2E_LOGS;
+const failedScreens = join(env.E2E_SCREENS ?? join(import.meta.dirname, "screens"), "failed");
+
+/**
+ * A screenshot of the window as a test or hook failed, named after it, its suite, the worker and
+ * the time. Mocha hands WebdriverIO's hooks a copy of the test whose `parent` is its suite's
+ * title, without the methods that would give the full title.
+ */
+async function failedScreenshot(
+  test: { title?: string; parent?: string },
+  hook = "",
+): Promise<void> {
+  const { browser } = await import("@wdio/globals");
+  const what = [test.parent, test.title, hook].filter(Boolean).join(" ");
+  const name = what.replace(/[^\w.-]+/g, "-").slice(0, 120);
+  mkdirSync(failedScreens, { recursive: true });
+  try {
+    await browser.saveScreenshot(
+      join(failedScreens, `${name}-${env.WDIO_WORKER_ID ?? "0"}-${Date.now()}.png`),
+    );
+  } catch (error) {
+    // The window may be gone, as when Obsidian crashed: the failure itself says more.
+    console.warn(`No screenshot of "${what}": ${String(error)}`);
+  }
+}
 
 const only = env.E2E_SPEC ? [`./specs/${env.E2E_SPEC}`] : null;
 const desktopSpecs = only ?? ["./specs/**/*.e2e.ts"];
@@ -74,7 +105,9 @@ export const config: WebdriverIO.Config = {
   },
   waitforInterval: 100,
   waitforTimeout: 10_000,
-  logLevel: "warn",
+  // Every command, into files, when there are files to hold them.
+  logLevel: logs === undefined ? "warn" : "info",
+  ...(logs === undefined ? {} : { outputDir: logs }),
   cacheDir,
   injectGlobals: false,
   // A window the size of a laptop's screen, through Electron, as newer Electrons answer no
@@ -98,5 +131,11 @@ export const config: WebdriverIO.Config = {
         current?.setSize(1440, 900);
       });
     }
+  },
+  async afterTest(test, _context, result) {
+    if (!result.passed) await failedScreenshot(test);
+  },
+  async afterHook(test, _context, result, hookName) {
+    if (result.error !== undefined && result.error !== null) await failedScreenshot(test, hookName);
   },
 };

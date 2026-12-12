@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -145,21 +145,34 @@ describe("scripts/release-notes.ts", () => {
 
 interface Step {
   name?: string;
+  id?: string;
+  if?: string;
+  "timeout-minutes"?: number;
   uses?: string;
   with?: Record<string, unknown>;
+  env?: Record<string, string>;
   run?: string;
+}
+
+interface Job {
+  if?: string;
+  needs?: string[];
+  permissions?: Record<string, string>;
+  "timeout-minutes"?: number;
+  env?: Record<string, string>;
+  steps: Step[];
 }
 
 interface Workflow {
   on: { push?: { tags?: string[] } };
   permissions: Record<string, string>;
-  jobs: Record<string, { permissions?: Record<string, string>; steps: Step[] }>;
+  jobs: Record<string, Job>;
 }
 
-const workflows = readdirSync(".github/workflows").map((name) => ({
-  name,
-  workflow: parse(readFileSync(join(".github/workflows", name), "utf8")) as Workflow,
-}));
+const workflows = readdirSync(".github/workflows").map((name) => {
+  const text = readFileSync(join(".github/workflows", name), "utf8");
+  return { name, text, workflow: parse(text) as Workflow };
+});
 
 describe("the workflows", () => {
   it("pin every action by its commit", () => {
@@ -170,6 +183,75 @@ describe("the workflows", () => {
             expect(step.uses, `${name}: ${step.uses}`).toMatch(/^[\w.-]+\/[\w.-]+@[0-9a-f]{40}$/);
         }
       }
+    }
+  });
+
+  it("pass the required check only when every other job of CI passed", () => {
+    const { workflow } = workflows.find(({ name }) => name === "ci.yml")!;
+    const { all, ...others } = workflow.jobs;
+    expect(all!.if).toBe("always()");
+    expect([...all!.needs!].sort()).toEqual(Object.keys(others).sort());
+  });
+
+  it("run the end-to-end tests on every pull request, with no secret and a read-only token", () => {
+    const { workflow, text } = workflows.find(({ name }) => name === "ci.yml")!;
+    expect(workflow.permissions).toEqual({ contents: "read" });
+    expect(text).not.toMatch(/secrets\.|pull_request_target/);
+    const job = workflow.jobs.e2e!;
+    expect(job.permissions).toBeUndefined();
+    expect(job["timeout-minutes"]).toBeGreaterThan(0);
+    // Neon's images, by digest.
+    expect(job.env?.NEON_SERVER_IMAGE).toMatch(/^ghcr\.io\/[\w/.-]+:[\w.-]+@sha256:[0-9a-f]{64}$/);
+    expect(job.env?.NEON_WEB_IMAGE).toMatch(/^ghcr\.io\/[\w/.-]+:[\w.-]+@sha256:[0-9a-f]{64}$/);
+    const steps = job.steps;
+    const index = (match: (step: Step) => boolean): number => steps.findIndex(match);
+    const cache = index((step) => step.uses?.startsWith("actions/cache@") === true);
+    const run = index((step) => step.run === "make e2e");
+    const upload = index((step) => step.uses?.startsWith("actions/upload-artifact@") === true);
+    expect(cache).toBeGreaterThan(-1);
+    expect(cache).toBeLessThan(run);
+    expect(run).toBeLessThan(upload);
+    expect(steps[run]!.env?.NEON_E2E_CACHE_DIR).toBeDefined();
+    expect(String(steps[cache]!.with?.path)).toContain(steps[run]!.env!.NEON_E2E_CACHE_DIR!);
+    expect(steps[upload]!.if).toBe("failure()");
+    // A hung run fails its step, so the upload still runs, rather than the job being cancelled.
+    expect(steps[run]!["timeout-minutes"]).toBeLessThan(job["timeout-minutes"]!);
+    // Before that, the script stops it itself, with minutes left to write Neon's logs and remove
+    // Neon: at the step's limit, the runner ends the step and uploads with the run still going.
+    const limit = Number(steps[run]!.env?.NEON_E2E_TIMEOUT_MINUTES);
+    expect(limit).toBeGreaterThan(0);
+    expect(limit + 3).toBeLessThanOrEqual(steps[run]!["timeout-minutes"]!);
+  });
+
+  it("fail the end-to-end tests' versions step when they do not resolve, rather than cache under none", () => {
+    const { workflow } = workflows.find(({ name }) => name === "ci.yml")!;
+    const steps = workflow.jobs.e2e!.steps;
+    const versions = steps.find((step) => step.run?.includes("scripts/e2e-versions.ts") === true)!;
+    const cache = steps.find((step) => step.uses?.startsWith("actions/cache@") === true)!;
+    expect(versions.id).toBe("versions");
+    expect(String(cache.with?.key)).toMatch(/-\$\{\{ steps\.versions\.outputs\.key \}\}$/);
+    /** The step's script, as GitHub runs one that names no shell, with `bun` doing what it is told. */
+    const step = (bun: string): { status: number | null; output: string } => {
+      const dir = mkdtempSync(join(tmpdir(), "neon-ci-step-"));
+      made.push(dir);
+      writeFileSync(join(dir, "bun"), `#!/bin/sh\n${bun}\n`, { mode: 0o755 });
+      writeFileSync(join(dir, "step.sh"), versions.run!);
+      const output = join(dir, "output");
+      writeFileSync(output, "");
+      const result = spawnSync("bash", ["-e", join(dir, "step.sh")], {
+        env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, GITHUB_OUTPUT: output },
+        stdio: "ignore",
+      });
+      return { status: result.status, output: readFileSync(output, "utf8") };
+    };
+    expect(step("echo 3.5.0-1.15.1-1.15.1")).toEqual({
+      status: 0,
+      output: "key=3.5.0-1.15.1-1.15.1\n",
+    });
+    for (const bun of ["echo 'fetch failed' >&2; exit 1", "exit 0"]) {
+      const { status, output } = step(bun);
+      expect(status, bun).not.toBe(0);
+      expect(output, bun).toBe("");
     }
   });
 
