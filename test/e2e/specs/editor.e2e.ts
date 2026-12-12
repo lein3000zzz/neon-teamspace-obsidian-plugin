@@ -20,6 +20,7 @@ import {
   connect,
   cursorAfter,
   editorText,
+  localChanges,
   openNote,
   read,
   sync,
@@ -41,8 +42,11 @@ interface Inside {
 interface Held {
   /** Each write's go-ahead. */
   neonWrites?: Array<() => void>;
-  /** The opening of the note a tab moves to. */
+  /** The tab `moveTab` moves, and the opening of the note it moves to. */
+  neonTab?: unknown;
   neonOpening?: Promise<unknown>;
+  /** Each read's go-ahead, of a note as a tab loads it. */
+  neonLoads?: Array<() => void>;
 }
 
 /** Opens a note in the editor, and waits until it shows the note's text, which it gives. */
@@ -133,9 +137,9 @@ async function moveTab(path: string, other: string): Promise<void> {
           (each) => each.view instanceof obsidian.MarkdownView && each.view.file?.path === path,
         );
       if (leaf === undefined) throw new Error(`No editor open on ${path}.`);
-      (window as unknown as Held).neonOpening = leaf
-        .openFile(app.vault.getFileByPath(other)!)
-        .catch(() => undefined);
+      const held = window as unknown as Held;
+      held.neonTab = leaf;
+      held.neonOpening = leaf.openFile(app.vault.getFileByPath(other)!).catch(() => undefined);
     },
     path,
     other,
@@ -192,6 +196,61 @@ async function holdWrites(path: string): Promise<void> {
 /** Whether a write `holdWrites` holds back waits now. */
 function writesHeld(): Promise<boolean> {
   return browser.execute(() => ((window as unknown as Held).neonWrites?.length ?? 0) > 0);
+}
+
+/**
+ * Holds back Obsidian's read of a note as a tab loads it, as slow storage would, until
+ * `releaseLoads`. The plugin's reads of it go ahead.
+ */
+async function holdLoad(path: string): Promise<void> {
+  await browser.executeObsidian(({ app }, path) => {
+    const vault = app.vault;
+    const read = vault.read.bind(vault);
+    const held = window as unknown as Held;
+    held.neonLoads = [];
+    vault.read = async (file) => {
+      // A view loads its note in loadFileInternal, which Obsidian's code keeps the name of.
+      if (file.path === path && (new Error().stack ?? "").includes("loadFileInternal"))
+        await new Promise<void>((done) => held.neonLoads?.push(done));
+      return read(file);
+    };
+  }, path);
+}
+
+/** How many reads `holdLoad` holds back wait now. */
+function loadsHeld(): Promise<number> {
+  return browser.execute(() => (window as unknown as Held).neonLoads?.length ?? 0);
+}
+
+/** Lets the reads held back go ahead, and reads no longer wait. */
+async function releaseLoads(): Promise<void> {
+  await browser.executeObsidian(({ app }) => {
+    const held = window as unknown as Held;
+    delete (app.vault as { read?: unknown }).read;
+    for (const done of held.neonLoads ?? []) done();
+    delete held.neonLoads;
+  });
+}
+
+/** What the tab `moveTab` moves shows now, as far as these tests reach into it. */
+function tab(): Promise<{ file: string | null; editor: string; saved: unknown; saving: unknown }> {
+  return browser.execute(() => {
+    const leaf = (window as unknown as Held).neonTab as {
+      view: {
+        file?: { path: string } | null;
+        editor: { getValue(): string };
+        lastSavedData?: unknown;
+        saving?: unknown;
+      };
+    };
+    const view = leaf.view;
+    return {
+      file: view.file?.path ?? null,
+      editor: view.editor.getValue(),
+      saved: view.lastSavedData,
+      saving: view.saving,
+    };
+  });
 }
 
 /** Lets the writes held back go ahead, and writes no longer wait. */
@@ -514,6 +573,74 @@ describe("a note open in the editor, before Obsidian saves it", function () {
         assert.equal(each.split("A typed paragraph.").length, 2, each);
       }
     } finally {
+      await releaseWrites();
+      await release(path);
+    }
+  });
+
+  it("takes no other note's text for the note a tab moves to while it saves", async function () {
+    const path = neon.paths.q1;
+    const other = neon.paths.handbook;
+    await show(path);
+    const otherNote = (await read(other))!;
+    const otherPage = await text(neon.mate, neon.pages.handbook);
+    await hold(path);
+    try {
+      const typed = await insert(path, "Quarter one.", " Typed in Q1.");
+      // Obsidian saves the note, and the write waits; meanwhile the tab moves to another note,
+      // whose read as the tab loads it waits too, as on slow storage.
+      await holdWrites(path);
+      await holdLoad(other);
+      await startSave(path);
+      await until(writesHeld, "Obsidian did not start writing the note.");
+      await moveTab(path, other);
+      if (await before115()) {
+        // On the other note at once, still writing this one, whose text its editor holds.
+        await until(async () => (await loadsHeld()) > 0, "The tab did not load the other note.");
+        assert.deepEqual(await tab(), { file: other, editor: typed, saved: typed, saving: true });
+      } else {
+        // Obsidian 1.15 stays on the note until its write is done.
+        await browser.pause(300);
+        assert.equal((await tab()).file, path);
+      }
+      const since = proxy.seen.length;
+      const local = await localChanges();
+      const first = await sync();
+      assert.deepEqual(
+        {
+          local: local.changes.filter((change) => change.path === other),
+          errors: first.errors,
+          conflicts: first.conflicts,
+          pushed: first.pushed.filter((change) => change.path === other),
+          sent: proxy.seen
+            .slice(since)
+            .filter(
+              (request) => !request.startsWith("GET ") && request.includes(neon.pages.handbook),
+            ),
+          page: await text(neon.mate, neon.pages.handbook),
+          file: await read(other),
+        },
+        {
+          local: [],
+          errors: [],
+          conflicts: [],
+          pushed: [],
+          sent: [],
+          page: otherPage,
+          file: otherNote,
+        },
+      );
+      await releaseLoads();
+      await releaseWrites();
+      await moved(other);
+      await until(async () => (await read(path)) === typed, "Obsidian did not save the note.");
+      const last = await sync();
+      assert.deepEqual([last.errors, last.conflicts], [[], []]);
+      assert.ok((await text(neon.mate, neon.pages.q1)).includes("Quarter one. Typed in Q1."));
+      assert.equal(await text(neon.mate, neon.pages.handbook), otherPage);
+      assert.equal(await read(other), otherNote);
+    } finally {
+      await releaseLoads();
       await releaseWrites();
       await release(path);
     }

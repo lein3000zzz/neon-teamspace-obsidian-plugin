@@ -162,13 +162,15 @@ export class ObsidianVault implements VaultAdapter {
  * text it last read from the file or wrote to it, as its `lastSavedData`, and none before it has
  * read it: as Obsidian reopens its tabs, a view is on its note a moment before it has read it,
  * its editor empty. As it saves, it takes the editor's text as written, and writes it to the file
- * after, its `saving` true until the file has it. The view's `data` is not that text: Obsidian
- * sets it to the editor's text 10 ms after each change to it, the person's or the sync's, and
- * saves it to the file only 2 s after the last. That data is null only before the view has read
- * its note, and once Obsidian emptied the editor to leave the note: as a tab moves to another
- * note, Obsidian 1.8.7 to 1.14 empties the editor and forgets what it read before it writes the
- * note, and should the write fail, puts back what it read and stays on the note, its editor empty
- * and its data null until the editor changes.
+ * after, its `saving` true until the file has it. Which note's text, `saving` does not tell:
+ * before 1.15, a tab that moves to another note while a save is under way is on that note at
+ * once, still writing the one it left, whose text its editor holds. The view's `data` is not that
+ * text: Obsidian sets it to the editor's text 10 ms after each change to it, the person's or the
+ * sync's, and saves it to the file only 2 s after the last. That data is null only before the
+ * view has read its note, and once Obsidian emptied the editor to leave the note: as a tab moves
+ * to another note, Obsidian 1.8.7 to 1.14 empties the editor and forgets what it read before it
+ * writes the note, and should the write fail, puts back what it read and stays on the note, its
+ * editor empty and its data null until the editor changes.
  */
 function editorNote(view: MarkdownView, path: string): OpenNote {
   /** The text the view last read or wrote, while it is on the note and has read it. */

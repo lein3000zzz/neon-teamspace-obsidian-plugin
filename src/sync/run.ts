@@ -83,7 +83,7 @@ import {
 } from "./status";
 import { mergeTexts, textChanges } from "./text-diff";
 import { size } from "./summary";
-import { editorText, walk, type VaultAdapter } from "./vault";
+import { busy, editorText, walk, type VaultAdapter } from "./vault";
 
 export interface RunContext {
   api: SyncApi;
@@ -179,6 +179,9 @@ const TIME_SLACK = 2_000;
 /** More deletes than this in one sync, or within a minute, ask before any is trashed. */
 export const MASS_DELETE = 3;
 
+/** What a note read while Obsidian writes it gives: no text that is surely the note's. */
+const BUSY = Symbol("busy");
+
 async function pool<T>(
   items: readonly T[],
   size: number,
@@ -222,6 +225,8 @@ export class Run {
   private readonly notes = new Map<string, NoteState>();
   /** Notes in the root folder Neon does not know, by path. */
   private readonly unknown = new Set<string>();
+  /** Synced notes Obsidian was writing as the scan found them, by page id: the next sync's. */
+  private readonly busy = new Set<string>();
   /** Synced pages whose notes were deleted and whose grace passed. */
   private readonly toTrash = new Set<string>();
   /**
@@ -608,35 +613,40 @@ export class Run {
 
   /**
    * The note's text: an open editor's, saved or not, or the file's, as it is too while the
-   * editor has not loaded the note.
+   * editor has not loaded the note; null when no file is at the path. `BUSY` while Obsidian
+   * writes the note, when neither is surely the note's.
    */
-  private async readNote(path: string): Promise<string | null> {
+  private async readNote(path: string): Promise<string | null | typeof BUSY> {
     const { vault } = this.ctx;
     const open = vault.openNote(path);
+    if (busy(open)) return BUSY;
     const typed = open === null ? null : await editorText(vault, path, open);
-    return typed ?? vault.read(path);
+    if (typed !== null) return typed;
+    const text = await vault.read(path);
+    // Begun while the file was read, a write may leave what was read behind.
+    return busy(vault.openNote(path)) ? BUSY : text;
   }
 
   /**
    * Writes a note: through the editor when one has it open, by the changes alone, else into the
    * file. With `expected`, only over that text; false when the note changed since. Nothing is
-   * written into a note whose editor has not loaded it yet, or is saving, through the editor or
-   * into the file under it: false, as for a note that changed, and the next sync writes it.
+   * written into a note whose editor has not loaded it yet, or that Obsidian is writing, through
+   * the editor or into the file under it: false, as for a note that changed, and the next sync
+   * writes it.
    */
   private async writeNote(path: string, text: string, expected?: string | null): Promise<boolean> {
     const { vault, own } = this.ctx;
     const open = vault.openNote(path);
+    if (busy(open)) return false;
     if (open !== null) {
       // Only where no note is: a note open in an editor is one.
       if (expected === null) return false;
-      // What goes into an editor as it saves may never reach the file: Obsidian empties the
-      // editor once it wrote the text it took, as its tab moves to another note, or before 1.15
-      // loads that note into it at once.
-      if (open.saving()) return false;
       const current = await editorText(vault, path, open);
       // Not loaded yet, or changed since: the changes are worked out on the text it has now.
       if (current === null || open.text() !== current) return false;
       if (expected !== undefined && current !== expected) return false;
+      // Begun meanwhile, a save may drop what goes into the editor now.
+      if (busy(open)) return false;
       return open.apply(textChanges(current, text));
     }
     const exists = await vault.exists(path);
@@ -818,12 +828,19 @@ export class Run {
     // How each synced note stands against its base. A look reads again only the notes changed
     // since the last look, and those open in an editor.
     const looks = this.ctx.looks;
+    // A note Obsidian is writing is left for the next sync, and listed as waiting for it.
+    const leave = (record: PageRecord): void => {
+      this.busy.add(record.id);
+      this.result.waiting.push(record.path);
+    };
     for (const record of index.pages()) {
       if (!present.has(record.path)) continue;
-      const stat =
-        looks === undefined || vault.openNote(record.path) !== null
-          ? null
-          : await vault.stat(record.path);
+      const open = vault.openNote(record.path);
+      if (busy(open)) {
+        leave(record);
+        continue;
+      }
+      const stat = looks === undefined || open !== null ? null : await vault.stat(record.path);
       const seen = stat === null ? undefined : looks?.get(record.id);
       let note: NoteState;
       if (
@@ -838,6 +855,10 @@ export class Run {
         note = seen.note;
       } else {
         const text = await this.readNote(record.path);
+        if (text === BUSY) {
+          leave(record);
+          continue;
+        }
         if (text === null) continue;
         note = await this.classify(record, text);
         if (stat !== null)
@@ -1309,7 +1330,7 @@ export class Run {
       // The pages this sync pulls: those whose notes are in what it syncs, or that it would put
       // there; every page in a sync of everything.
       const picked = (id: string): boolean => {
-        if (held.has(id)) return false;
+        if (held.has(id) || this.busy.has(id)) return false;
         if (this.scope === null) return true;
         const record = index.page(id);
         return (record !== null && this.recordInScope(record)) || this.inScope(laid.notes.get(id));
@@ -1968,6 +1989,8 @@ export class Run {
   /** Sends a note to the trash for a page trashed or gone, its changes kept first. */
   private async trashNote(record: PageRecord, reason: "trashed" | "gone"): Promise<void> {
     const { vault, index, own } = this.ctx;
+    // Not read, as Obsidian was writing it: the note and its record stay for the next sync.
+    if (this.busy.has(record.id)) return;
     const note = this.notes.get(record.id);
     if (note !== undefined) {
       let copy: string | undefined;
@@ -2110,7 +2133,8 @@ export class Run {
    * Binds the page a create made to its note, wherever the note is now. Its base is the page
    * as Neon has it when that is still as the create made it; when Neon changed it since, the
    * note takes Neon's version if it still holds what was sent, and else its version goes to the
-   * conflicts folder, as with no base.
+   * conflicts folder, as with no base. A note Obsidian is writing is bound by the next sync,
+   * which sends the create again with its key.
    */
   private async bindCreate(
     workspace: WorkspaceRecord,
@@ -2124,7 +2148,12 @@ export class Run {
       // A sync before pulled the page as Neon's, which moved or renamed it before the create
       // was answered: its note is that page's. The note the request was made from is kept as a
       // copy, and goes, rather than making the page twice.
-      const text = (await this.readNote(path)) ?? "";
+      const read = await this.readNote(path);
+      if (read === BUSY) {
+        this.result.waiting.push(path);
+        return;
+      }
+      const text = read ?? "";
       const copy = await this.conflictCopy(path, text);
       this.ctx.own.delete(path);
       await vault.trash(path);
@@ -2142,7 +2171,12 @@ export class Run {
     const page = await this.retry(() => api.pageMarkdown(remote.id));
     this.read.set(remote.id, page);
     workspace.pages[remote.id] = workspace.pages[remote.id] ?? remote;
-    const text = (await this.readNote(path)) ?? "";
+    const read = await this.readNote(path);
+    if (read === BUSY) {
+      this.result.waiting.push(path);
+      return;
+    }
+    const text = read ?? "";
     const record: PageRecord = {
       ...this.newRecord(remote.id, workspace.id, remote, path, page, await sha256(text)),
       // A rename or move made since the request was written down is the person's, to send.
@@ -2527,6 +2561,10 @@ export class Run {
     const { api, index, bases } = this.ctx;
     const text = await this.readNote(record.path);
     if (text === null) return;
+    if (text === BUSY) {
+      this.result.waiting.push(record.path);
+      return;
+    }
     const base = await bases.get(record.id, record.revision);
     if (base === null) {
       await this.takeNeons(workspace, record, text, "no-base");
@@ -2644,9 +2682,14 @@ export class Run {
     const note = pullNote(this.codec, markdown, text, record.path, record.id);
     const current = await this.readNote(record.path);
     const merged =
-      current === null ? null : current === text ? note : mergeTexts(text, current, note);
+      current === null || current === BUSY
+        ? null
+        : current === text
+          ? note
+          : mergeTexts(text, current, note);
     if (
       current === null ||
+      current === BUSY ||
       merged === null ||
       !(await this.writeNote(record.path, merged, current))
     ) {
@@ -2760,7 +2803,12 @@ export class Run {
     }
     await this.download(workspace, record.id, page.markdown);
     // The note as it is now, typed in or not, is what the copy keeps.
-    const latest = (await this.readNote(record.path)) ?? text;
+    const read = await this.readNote(record.path);
+    if (read === BUSY) {
+      this.result.waiting.push(record.path);
+      return;
+    }
+    const latest = read ?? text;
     const copy = await this.conflictCopy(record.path, latest);
     this.result.conflicts.push({
       kind: "copy",

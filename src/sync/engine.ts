@@ -38,7 +38,7 @@ import {
   type SyncState,
 } from "./state";
 import type { IncomingCheck, LocalChanges } from "./status";
-import { editorText, type VaultAdapter } from "./vault";
+import { busy, editorText, type VaultAdapter } from "./vault";
 
 /** The calls a sync makes to Neon: `NeonClient`'s, or a fake's in the tests. */
 export type SyncApi = Pick<
@@ -598,9 +598,9 @@ export class SyncEngine {
     const text = await vault.read(conflict.copy);
     if (text === null) throw new Error(`Your version is gone from ${conflict.copy}.`);
     const open = vault.openNote(record.path);
-    // What goes into an editor as Obsidian saves it may never reach the file.
-    if (open?.saving() === true)
-      throw new Error(`${record.path} is being saved. Try again in a moment.`);
+    // What goes into a note as Obsidian writes it may never reach the file.
+    const saving = new Error(`${record.path} is being saved. Try again in a moment.`);
+    if (busy(open)) throw saving;
     const typed = open === null ? null : await editorText(vault, record.path, open);
     if (open !== null && typed === null)
       throw new Error(`${record.path} is still loading in its editor. Try again in a moment.`);
@@ -618,6 +618,7 @@ export class SyncEngine {
     const stamp = await sha256(next);
     // Typed in since it was read: nothing is changed.
     if (open !== null && open.text() !== current) throw changed;
+    if (busy(open)) throw saving;
     this.index.putPage({
       ...record,
       previousStamps: record.previousStamps.filter((entry) => !stamp.startsWith(entry)),

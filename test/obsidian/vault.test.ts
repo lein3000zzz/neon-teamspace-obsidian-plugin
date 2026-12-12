@@ -3,12 +3,13 @@
  * editor once the editor holds it, typed in or not, saved or not. An editor Obsidian reopens as
  * it starts is empty for a moment, its view already on the note; its text then is not the note's.
  * What tells is the text the view last read from the file or wrote to it, never the view's data,
- * which Obsidian sets to the editor's text a moment after each change to it.
+ * which Obsidian sets to the editor's text a moment after each change to it. While the view saves,
+ * the note is busy: read neither way.
  */
 
 import { describe, expect, it, vi } from "vitest";
 
-import { editorText } from "../../src/sync/vault";
+import { busy, editorText } from "../../src/sync/vault";
 import * as obsidian from "../fixtures/obsidian";
 
 vi.mock("obsidian", () => import("../fixtures/obsidian"));
@@ -68,7 +69,7 @@ describe("a note open in an editor", () => {
     expect(open.editor!.getValue()).toBe("# Hello\n\nHello from Neon.\nTyped, not saved yet.\n");
   });
 
-  it("is the editor's text once the sync changed it, before and after Obsidian saves it", async () => {
+  it("is the editor's text once the sync changed it, and busy while Obsidian saves it", async () => {
     const open = view();
     const files = new Map([[PATH, TEXT]]);
     const vault = vaultWith([open], files);
@@ -78,15 +79,16 @@ describe("a note open in an editor", () => {
     expect(note.apply([{ from: 2, to: 9, text: "Hello" }])).toBe(true);
     // What Obsidian does 10 ms after the change: its data is the editor's text, the file not yet.
     open.data = open.editor!.getValue();
+    expect(busy(note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBe(changed);
     // And 2 s after it, the save, which takes the text as written before the file has it.
     open.lastSavedData = changed;
     open.saving = true;
-    expect(note.saving()).toBe(true);
-    expect(await editorText(vault, PATH, note)).toBe(changed);
+    expect(busy(note)).toBe(true);
+    expect(await editorText(vault, PATH, note)).toBeNull();
     files.set(PATH, changed);
     open.saving = false;
-    expect(note.saving()).toBe(false);
+    expect(busy(note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBe(changed);
   });
 
@@ -142,15 +144,29 @@ describe("a note open in an editor", () => {
     expect(await editorText(vault, PATH, note)).toBeNull();
   });
 
-  it("is what its view writes to the file, not what it read before the file changed", async () => {
+  it("is not what its view read before the file changed, nor what it writes", async () => {
     // Read, then the file changed, which the view has not read yet; or written, the file not yet.
     const open = view({ saved: "Its text\n", editor: "Its text\n" });
     const vault = vaultWith([open]);
     const note = vault.openNote(PATH)!;
 
+    expect(busy(note)).toBe(false);
     expect(await editorText(vault, PATH, note)).toBeNull();
     open.saving = true;
-    expect(await editorText(vault, PATH, note)).toBe("Its text\n");
+    expect(busy(note)).toBe(true);
+    expect(await editorText(vault, PATH, note)).toBeNull();
+  });
+
+  it("is busy while a tab that moved to it still writes the note it showed before", async () => {
+    // Before Obsidian 1.15, a tab moves to another note at once while a save is under way: it is
+    // on this note, writing the other, whose text it holds, until it has read this one.
+    const open = view({ saved: "Another note's text\n", editor: "Another note's text\n" });
+    open.saving = true;
+    const vault = vaultWith([open]);
+    const note = vault.openNote(PATH)!;
+
+    expect(busy(note)).toBe(true);
+    expect(await editorText(vault, PATH, note)).toBeNull();
   });
 
   it("is empty when its editor and its file are", () => {

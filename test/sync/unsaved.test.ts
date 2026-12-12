@@ -1,8 +1,9 @@
 /**
  * A note open in an editor whose text differs from its file until Obsidian saves it, 2 s after the
  * editor's last change: the sync wrote through it, or the person emptied it. Its text is the
- * note's all along, while Obsidian writes it to the file too: a sync then neither keeps the
- * file's older text as a stale copy, nor sends it.
+ * note's all along. While Obsidian writes a note to its file, a sync leaves it for the next: it
+ * neither keeps the file's older text as a stale copy, nor sends it, nor writes into the note;
+ * and an editor that is saving may hold another note's text, as its tab moved on.
  */
 
 import { describe, expect, it } from "vitest";
@@ -36,7 +37,7 @@ describe("a note the sync wrote through its editor, before Obsidian saves it", (
     expect(h.vault.text(NOTES)).toBe(note);
     expect(result.errors).toEqual([]);
     expect(result.conflicts).toEqual([]);
-    expect(result.waiting).toEqual([]);
+    expect(result.waiting).toEqual([NOTES]);
     expect(result.pushed).toEqual([]);
     expect(h.neon.count("editMarkdown")).toBe(edits);
     editor.endSave();
@@ -132,5 +133,40 @@ describe("a note whose editor Obsidian saves as its tab moves to another note", 
     editor.endSave();
     await h.engine.acceptStale(conflict!.id);
     expect(editor.text()).toBe("Version one\n");
+  });
+});
+
+describe("a tab that moved to the note while Obsidian still writes the note it showed before", () => {
+  it("sends nothing of that note's text, and the note waits until the tab has read it", async () => {
+    const { h, id, note } = await synced();
+    const editor = h.vault.open(NOTES);
+    // Before Obsidian 1.15: on this note at once, writing the other, whose text it holds.
+    editor.buffer = "Another note's typed text\n";
+    editor.stored = "Another note's typed text\n";
+    editor.writing = true;
+    h.neon.edit(id, `${TEXT}\n\nA teammate's paragraph`);
+    const edits = h.neon.count("editMarkdown");
+
+    expect(await h.engine.localChanges()).toEqual({ fresh: false, changes: [] });
+    const result = await h.engine.sync();
+
+    expect(result.errors).toEqual([]);
+    expect(result.pushed).toEqual([]);
+    expect(result.pulled).toEqual([]);
+    expect(result.conflicts).toEqual([]);
+    expect(result.waiting).toEqual([NOTES]);
+    expect(h.neon.count("editMarkdown")).toBe(edits);
+    expect(h.neon.textOf(id)).toBe(`${TEXT}\n\nA teammate's paragraph`);
+    expect(h.vault.text(NOTES)).toBe(note);
+    expect(editor.applied).toEqual([]);
+    // The other note written, the tab reads this one.
+    editor.writing = false;
+    editor.buffer = note;
+    editor.stored = note;
+    const after = await h.engine.sync();
+    expect(after.errors).toEqual([]);
+    expect(after.conflicts).toEqual([]);
+    expect(after.pulled).toEqual([expect.objectContaining({ kind: "updated", path: NOTES })]);
+    expect(editor.text()).toBe(`${TEXT}\n\nA teammate's paragraph\n`);
   });
 });

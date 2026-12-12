@@ -31,15 +31,15 @@ export interface OpenNote {
   text(): string | null;
   /**
    * The text the editor last read from the note's file or wrote to it, or null before it has
-   * read it. While it is what the file has, or what the editor is writing to it, the editor holds
-   * the note.
+   * read it. While it is what the file has, the editor holds the note.
    */
   saved(): string | null;
   /**
-   * Whether the editor is writing its text to the file now: the file is to have `saved()`.
-   * Nothing goes into the editor meanwhile, as it may never reach the file: as a tab moves to
-   * another note, Obsidian empties the editor once the write is done, or before 1.15 loads the
-   * other note into it at once.
+   * Whether the editor is writing a text to a file now. Not which: a tab that moves to another
+   * note while a save is under way is on that note at once before Obsidian 1.15, still writing
+   * the note it left, whose text its editor holds. And what goes into an editor as it saves may
+   * never reach the file: Obsidian empties the editor once the write is done, as its tab moves
+   * on. The note is left alone meanwhile: `busy` tells.
    */
   saving(): boolean;
   /**
@@ -93,10 +93,10 @@ export interface VaultAdapter {
  * The text of a note open in an editor, saved or not; or null while the editor holds none of
  * it, when the file's text is the note's, and nothing is to be written through the editor, nor
  * into the file under it. The editor holds the note once what it last read from the file, or
- * wrote to it, is what the file has, or what it is writing to it: before, it may be empty, or
- * hold the note it showed before, and a file changed since is one it has not read yet. Once it
- * holds the note, its text is the note's, however it differs from the file's until Obsidian saves
- * it: typed in, written through by the sync, or emptied.
+ * wrote to it, is what the file has: before, it may be empty, or hold the note it showed before,
+ * and a file changed since is one it has not read yet. Once it holds the note, its text is the
+ * note's, however it differs from the file's until Obsidian saves it: typed in, written through
+ * by the sync, or emptied. A note that is `busy` is read neither way.
  */
 export async function editorText(
   vault: VaultAdapter,
@@ -107,7 +107,18 @@ export async function editorText(
   const text = open.text();
   const saved = open.saved();
   if (text === null || file === null || saved === null) return null;
-  return saved === file || open.saving() ? text : null;
+  return saved === file ? text : null;
+}
+
+/**
+ * Whether Obsidian is writing a note now: the editor open on it is saving. Neither the editor's
+ * text nor the file's is surely the note's then: the editor may hold another note's text, which
+ * it is writing to that note's file, and the file is about to change. Nothing of the note is
+ * taken or sent, and nothing is written into it, through its editor or into its file, until the
+ * write is done: the note waits for the next sync.
+ */
+export function busy(open: OpenNote | null): boolean {
+  return open?.saving() === true;
 }
 
 /** Whether a folder is missing or holds nothing at all, as a root folder must at first connect. */
