@@ -673,10 +673,23 @@ export class Run {
       return open.apply(textChanges(current, text));
     }
     const exists = await vault.exists(path);
+    // A save of the note's, as of a tab closed while the vault was busy, may wait to write it,
+    // unmarked: this write waits for it. Nothing comes between the wait and the write.
+    if (exists && !(await this.settled(path))) return false;
     // Begun meanwhile, a write would put its own text over this one.
     if (this.isBusy(path, vault.openNote(path))) return false;
     if (!exists) own.create(path);
     return vault.write(path, text, expected);
+  }
+
+  /**
+   * Waits until no save of a note that Obsidian began can come after a write into its file made
+   * now; false, the note noted as being written, when the vault stayed too busy to tell.
+   */
+  private async settled(path: string): Promise<boolean> {
+    if ((await this.ctx.vault.settle?.(path)) !== false) return true;
+    this.writing.add(path);
+    return false;
   }
 
   private async intake(fresh: boolean): Promise<void> {

@@ -139,6 +139,11 @@ export class ObsidianVault implements VaultAdapter {
       });
     }
     if (edits.length === 0) return;
+    // As for any write into a note's file: once a save Obsidian began wrote it, and not while
+    // Obsidian writes it, else the save would put its own text over the links. What it wrote may
+    // have moved a link: one not where it was is left as it is.
+    if (!(await this.settle(source)) || this.writing(source))
+      throw new Error("Obsidian is still writing the note; its links are left as they are.");
     await this.app.vault.process(file, (data) => {
       let out = data;
       for (const edit of edits.sort((a, b) => b.from - a.from)) {
@@ -158,6 +163,11 @@ export class ObsidianVault implements VaultAdapter {
     if (this.marks !== undefined) return this.marks.writing(file);
     const saving: unknown = (file as unknown as { saving?: unknown }).saving;
     return saving === true || (typeof saving === "number" && saving > 0);
+  }
+
+  async settle(path: string): Promise<boolean> {
+    if (this.marks === undefined || this.file(path) === null) return true;
+    return this.marks.quiet();
   }
 
   async unsure(path: string): Promise<boolean> {

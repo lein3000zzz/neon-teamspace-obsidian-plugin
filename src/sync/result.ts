@@ -87,9 +87,10 @@ export interface SyncResult {
 }
 
 /**
- * A note the sync left alone as Obsidian was writing it: `saving` while Obsidian saved it, and
- * `marked` while Obsidian marked it as being written and the sync could not tell whether it was,
- * as Obsidian 1.12 and earlier may leave a note after two writes of it at once.
+ * A note the sync left alone as Obsidian was writing it: `saving` while Obsidian saved it, or may
+ * have, its vault too busy for the sync to tell; and `marked` while Obsidian marked it as being
+ * written and the sync could not tell whether it was, as Obsidian 1.12 and earlier may leave a
+ * note after two writes of it at once.
  */
 export interface SavingNote {
   path: string;
