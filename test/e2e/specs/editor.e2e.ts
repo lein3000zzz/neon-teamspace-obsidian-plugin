@@ -56,6 +56,8 @@ interface Held {
   neonQueue?: () => void;
   /** How many times the vault's `process` began on the note `watchProcess` watches. */
   neonProcessed?: number;
+  /** The go-ahead of the work `holdReads` keeps Obsidian's metadata cache busy with. */
+  neonReads?: () => void;
 }
 
 /** Opens a note in the editor, and waits until it shows the note's text, which it gives. */
@@ -366,6 +368,35 @@ async function unwatchProcess(): Promise<void> {
   await browser.executeObsidian(({ app }) => {
     delete (app.vault as { process?: unknown }).process;
     delete (window as unknown as Held).neonProcessed;
+  });
+}
+
+/**
+ * Holds back Obsidian's reading of the notes written from now on, which tells where their links
+ * are, until `releaseReads`: a step of its metadata cache's queue, outside Obsidian's API, that
+ * each such reading waits behind.
+ */
+async function holdReads(): Promise<void> {
+  await browser.executeObsidian(({ app }) => {
+    const cache = app.metadataCache as unknown as {
+      workQueue: { queue(work: () => Promise<unknown>): Promise<unknown> };
+    };
+    const held = window as unknown as Held;
+    void cache.workQueue.queue(
+      () =>
+        new Promise<void>((done) => {
+          held.neonReads = done;
+        }),
+    );
+  });
+}
+
+/** Lets the readings `holdReads` holds go ahead. */
+async function releaseReads(): Promise<void> {
+  await browser.execute(() => {
+    const held = window as unknown as Held;
+    held.neonReads?.();
+    delete held.neonReads;
   });
 }
 
@@ -1089,5 +1120,119 @@ describe("a note open in the editor, before Obsidian saves it", function () {
       await unwatchProcess();
       await release(path);
     }
+  });
+
+  it("rewrites a link in a note of the person's own that its closed tab's save moved, as a teammate renames the page it names", async function () {
+    const page = (
+      await neon.mate.client.createPage(
+        neon.workspace,
+        { teamspace_id: neon.general },
+        { title: "Glossary", markdown: "Words we use.\n" },
+      )
+    ).id;
+    const pulled = await sync();
+    assert.deepEqual(pulled.errors, []);
+    const path = `${neon.paths.root}/General/Glossary.md`;
+    const renamed = `${neon.paths.root}/General/Terms.md`;
+    const mine = "Mine/Links.md";
+    await browser.executeObsidian(async ({ app }, mine) => {
+      if (app.vault.getFolderByPath("Mine") === null) await app.vault.createFolder("Mine");
+      await app.vault.create(mine, "See [[Glossary]].\n");
+    }, mine);
+    await until(
+      () =>
+        browser.executeObsidian(
+          ({ app }, mine, path) => app.metadataCache.resolvedLinks[mine]?.[path] !== undefined,
+          mine,
+          path,
+        ),
+      "Obsidian did not resolve the link.",
+    );
+    await show(mine);
+    await hold(mine);
+    try {
+      // The person types above the link, and closes the tab while the vault is busy: its save
+      // waits for the vault, and Obsidian reads the note again only after the sync reached it.
+      const typed = await insert(mine, "", "Typed first. ");
+      await until(
+        async () => (await viewData(mine)) === typed,
+        "Obsidian did not take the typed text as its view's data.",
+      );
+      await neon.mate.client.renamePage(page, "Terms");
+      await holdReads();
+      await busyQueue();
+      await closeTab(mine);
+      await watchProcess(mine);
+      await startSync();
+      await freeQueue();
+      await until(async () => (await processed()) > 0, "The sync did not rewrite the links.");
+      const saved = await read(mine);
+      await releaseReads();
+      const first = await finished();
+      const second = await sync();
+      assert.deepEqual(
+        {
+          saved,
+          first: [first.errors, first.pulled],
+          rewrites: await processed(),
+          note: await read(mine),
+          moved: [await read(path), (await read(renamed)) !== null],
+          second: [second.errors, second.pulled, second.pushed],
+        },
+        {
+          saved: typed,
+          first: [[], [{ kind: "renamed", path: renamed }]],
+          // Once where Obsidian last read the link, which it no longer is, then once it read
+          // the note again.
+          rewrites: 2,
+          note: "Typed first. See [[Terms]].\n",
+          moved: [null, true],
+          second: [[], [], []],
+        },
+      );
+    } finally {
+      await releaseReads();
+      await freeQueue();
+      await unwatchProcess();
+      await release(mine);
+    }
+  });
+
+  it("rewrites a link in a note of the person's own that begins with a byte-order mark, as a teammate renames the page it names", async function () {
+    const page = (
+      await neon.mate.client.createPage(
+        neon.workspace,
+        { teamspace_id: neon.general },
+        { title: "Index", markdown: "Where things are.\n" },
+      )
+    ).id;
+    const pulled = await sync();
+    assert.deepEqual(pulled.errors, []);
+    const path = `${neon.paths.root}/General/Index.md`;
+    const mine = "Mine/Marked.md";
+    await browser.executeObsidian(async ({ app }, mine) => {
+      if (app.vault.getFolderByPath("Mine") === null) await app.vault.createFolder("Mine");
+      await app.vault.create(mine, "\uFEFFSee [[Index]].\n");
+    }, mine);
+    await until(
+      () =>
+        browser.executeObsidian(
+          ({ app }, mine, path) => app.metadataCache.resolvedLinks[mine]?.[path] !== undefined,
+          mine,
+          path,
+        ),
+      "Obsidian did not resolve the link.",
+    );
+    await neon.mate.client.renamePage(page, "Contents");
+    const moved = await sync();
+    // As the file has it: Obsidian's vault reads a note without the mark.
+    const file = await browser.executeObsidian(
+      ({ app }, mine) => app.vault.adapter.read(mine),
+      mine,
+    );
+    assert.deepEqual(
+      { errors: moved.errors, file },
+      { errors: [], file: "\uFEFFSee [[Contents]].\n" },
+    );
   });
 });
